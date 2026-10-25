@@ -82,7 +82,7 @@ export function endpointEditing(root,options) {
   const resume=node('button','采用当前版本并继续编辑');resume.type='button';resume.dataset.focusKey='endpoint-edit:resume';
   resume.onclick=()=>{const row=currentRow();if(pending || checking || !row || (frozen && status!=='saved' && !compared))return;baseline=row;frozen=null;status='';message='已采用当前版本；新草稿保留，只有再次保存才会提交。';compared=false;operation++;read++;persist();update();};
   const cancel=node('button','放弃草稿并关闭编辑');cancel.type='button';cancel.dataset.focusKey='endpoint-edit:cancel';
-  cancel.onclick=()=>{if(pending || checking)return;if(frozen && !['saved','failed'].includes(status)){message='原提交结果尚未核对；请先核对当前版本，冻结提交仍保留。';update();return;}endpointId='';baseline=null;frozen=null;values={};status='';message='';persist();update();};
+  cancel.onclick=()=>{if(pending || checking)return;if(frozen && !['saved','failed','deleted'].includes(status)){message='原提交结果尚未核对；请先核对当前版本，冻结提交仍保留。';update();return;}endpointId='';baseline=null;frozen=null;values={};status='';message='';persist();update();};
   actions.append(save,compare,retry,resume,cancel);form.append(identity,fields,help,fact,receipt,actions);panel.append(header,form);root.append(panel);
   form.onsubmit=event=>{event.preventDefault();void submit(false);};
 
@@ -104,7 +104,7 @@ export function endpointEditing(root,options) {
     const writable=connected && current?.settings_status==='ok' && Boolean(currentRow());
     save.disabled=!writable || pending || checking || Boolean(frozen);
     compare.hidden=!frozen;compare.disabled=!connected || pending || checking;
-    retry.hidden=!frozen || status==='saved';retry.disabled=!writable || pending || checking || !compared || status==='uncertain';
+    retry.hidden=!frozen || ['saved','deleted'].includes(status);retry.disabled=!writable || pending || checking || !compared || status==='uncertain';
     resume.hidden=!frozen;resume.disabled=!writable || pending || checking || (status!=='saved' && !compared);
     cancel.disabled=pending || checking;
     identity.textContent=endpointId?`${endpointId} · 编辑基于定义版本 ${baseline?.endpoint_revision ?? 'unknown'} · 当前设置版本 ${current?.settings_revision ?? 'unknown'}`:'';
@@ -145,27 +145,38 @@ export function endpointEditing(root,options) {
     if(!alive || !connected || !frozen || pending || checking)return;
     const submitted=frozen,epoch=generation,attempt=++read;
     checking=true;update();
-    const view=await options.readConnections();
-    if(!alive || epoch!==generation || attempt!==read || frozen!==submitted)return;
-    checking=false;
-    const row=view?.endpoints?.find((/** @type {Wire} */ item)=>item.endpoint_id===submitted.endpoint_id);
-    const applicable=view?.settings_status==='ok' && view.process_instance_id===instance && view.settings_revision>=submitted.expected_revision && row;
-    const conflictCurrent=status!=='conflict' || view?.process_instance_id!==submitted.process_instance_id || view?.settings_revision>submitted.expected_revision;
-    if(!applicable || !conflictCurrent || submitted.external_change_instance===instance || (status==='uncertain' && submitted.process_instance_id===instance)){
-      message='当前版本仍无法安全采用；冻结提交与草稿保留，不能把读取失败或陈旧读取当作未保存。';compared=false;
-    } else {
-      if(status==='uncertain')status='unknown';
-      compared=explicit;
-      const changed=row.endpoint_revision>submitted.endpoint_revision;
-      message=changed?`目标定义已推进到版本 ${row.endpoint_revision}；当前保存与应用状态可核对，原编辑回执仍未确认。`:'目标定义尚未推进；这不能证明原请求以后不会完成。';
-      if(status==='unknown' && row.endpoint_revision===submitted.endpoint_revision+1 && view.settings_revision===submitted.expected_revision+1
-          && JSON.stringify(normalized(row.definition))===JSON.stringify(normalized(submitted.definition))){
-        status='saved';frozen={...submitted,save_state:'saved',application_state:row.application_state};
+    try {
+      const view=await options.readConnections();
+      if(!alive || epoch!==generation || attempt!==read || frozen!==submitted)return;
+      const response=await fetch('/api/connections/endpoints?'+new URLSearchParams({endpoint_id:submitted.endpoint_id}));
+      const identity=await response.json();
+      if(!alive || epoch!==generation || attempt!==read || frozen!==submitted)return;
+      if(!response.ok || !view || identity.endpoint_id!==submitted.endpoint_id || identity.process_instance_id!==instance
+          || identity.settings_revision!==view.settings_revision || current?.settings_revision!==view.settings_revision)throw new Error('identity_unavailable');
+      if(identity.status==='deleted'){
+        status='deleted';compared=false;message='目标身份的墓碑已确认；原编辑是否先于删除完成不能归因。不会重发修改，原冻结定义与新草稿保留。';
+      } else {
+        const row=view.endpoints?.find((/** @type {Wire} */ item)=>item.endpoint_id===submitted.endpoint_id);
+        const applicable=view.settings_status==='ok' && view.process_instance_id===instance && view.settings_revision>=submitted.expected_revision
+          && identity.status==='active' && row && identity.endpoint_revision===row.endpoint_revision;
+        const conflictCurrent=status!=='conflict' || view.process_instance_id!==submitted.process_instance_id || view.settings_revision>submitted.expected_revision;
+        if(!applicable || !conflictCurrent || submitted.external_change_instance===instance || (status==='uncertain' && submitted.process_instance_id===instance))throw new Error('current_version_unavailable');
+        if(status==='uncertain')status='unknown';
+        compared=explicit;
+        const changed=row.endpoint_revision>submitted.endpoint_revision;
+        message=changed?`目标定义已推进到版本 ${row.endpoint_revision}；当前保存与应用状态可核对，原编辑回执仍未确认。`:'目标定义尚未推进；这不能证明原请求以后不会完成。';
+        if(status==='unknown' && row.endpoint_revision===submitted.endpoint_revision+1 && view.settings_revision===submitted.expected_revision+1
+            && JSON.stringify(normalized(row.definition))===JSON.stringify(normalized(submitted.definition))){
+          status='saved';frozen={...submitted,save_state:'saved',application_state:identity.application_state};
+        }
+        if(status==='saved'){frozen={...frozen,application_state:identity.application_state};message=`已确认保存；当前应用状态 ${identity.application_state}。`;}
+        if(explicit)message+=' 已核对当前版本；可采用当前版本继续编辑，或明确重试冻结修改。';
       }
-      if(status==='saved'){frozen={...frozen,application_state:row.application_state};message=`已确认保存；当前应用状态 ${row.application_state}。`;}
-      if(explicit)message+=' 已核对当前版本；可采用当前版本继续编辑，或明确重试冻结修改。';
+    } catch {
+      if(alive && epoch===generation && attempt===read){message='当前版本仍无法安全采用；冻结提交与草稿保留，不能把读取失败或陈旧读取当作未保存。';compared=false;}
+    } finally {
+      if(alive && epoch===generation && attempt===read){checking=false;persist();update();}
     }
-    persist();update();
   }
   update();
   return {

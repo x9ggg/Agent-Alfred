@@ -181,25 +181,11 @@ def project_connections(
                 else "openai",
             }
         )
-        blockers = []
-        if settings_snapshot is not None:
-            for pin in settings_snapshot.pins:
-                if pin.endpoint_id != endpoint.endpoint_id:
-                    continue
-                assignments = settings_snapshot.assignments
-                slots = [
-                    slot
-                    for slot in ("primary", "retrieval_gate")
-                    if (ref := getattr(assignments, slot)) is not None
-                    and (ref.endpoint_id, ref.model_id) == pin.key
-                ]
-                blockers.append(
-                    {
-                        "model_id": pin.model_id,
-                        "pinned": True,
-                        "assignment_slots": slots,
-                    }
-                )
+        blockers = (
+            []
+            if settings_snapshot is None
+            else settings_snapshot.deletion_blockers(endpoint.endpoint_id)
+        )
         rows.append(
             {
                 "endpoint_id": endpoint.endpoint_id,

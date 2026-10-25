@@ -164,3 +164,33 @@ test('unknown edit and failed read survive navigation and instance change withou
     expect(posts).toHaveLength(1);
   } finally {await server.close();}
 });
+
+test('a deleted target is checked by its tombstone and never receives an automatic edit retry',async({page})=>{
+  const server=await memoryServer();
+  try {
+    const {form,endpoint_id}=await setup(page,server);
+    let failRead=false;
+    const edits=[];
+    await page.route('**/api/connections',async route=>{
+      if(failRead)return route.fulfill({status:503,contentType:'application/json',body:'{"code":"connections_unavailable"}'});
+      return route.continue();
+    });
+    await page.route('**/api/connections/endpoints',async route=>{
+      if(route.request().postDataJSON()?.op!=='update')return route.continue();
+      edits.push(route.request().postDataJSON());await route.fetch();failRead=true;await route.abort('failed');
+    });
+    await form.getByRole('textbox',{name:'端点显示名',exact:true}).fill('先编辑后被删除');
+    await form.getByRole('button',{name:'保存端点修改',exact:true}).click();
+    await expect(form.getByRole('status')).toContainText('无法安全采用');
+    const {csrf_token}=await (await page.request.get(server.origin+'/api/entry')).json();
+    const removed=await page.request.post(server.origin+'/api/connections/endpoints',{headers:{'x-agent-alfred-csrf':csrf_token},data:{op:'delete',endpoint_id,expected_revision:2}});
+    expect(removed.status()).toBe(200);
+    failRead=false;
+    await form.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
+    await expect(form.getByRole('status')).toContainText('墓碑已确认');
+    await expect(form.getByRole('button',{name:'重试冻结的修改',exact:true})).toBeHidden();
+    expect(edits).toHaveLength(1);
+    await form.getByRole('button',{name:'放弃草稿并关闭编辑',exact:true}).click();
+    await expect(form).toBeHidden();
+  } finally {await server.close();}
+});
