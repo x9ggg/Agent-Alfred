@@ -318,3 +318,282 @@ def test_resolver_rebinding_is_checked_on_each_connection(tmp_path):
             "rebound.example", 80, budget=AttemptIOBudget(FakeClock(), 5)
         )
     assert seen == [("127.0.0.1", 80)]
+
+
+@pytest.mark.parametrize("style", ["openai", "anthropic"])
+@pytest.mark.parametrize("allowed", [True, False])
+def test_sdk_network_path_connects_the_checked_ip_and_keeps_tls_hostname(
+    tmp_path,
+    monkeypatch,
+    style,
+    allowed,
+):
+    import json
+    import os
+    import ssl
+
+    from agent_alfred import attempt_io, custom_http
+    from agent_alfred.bounded_connect import BoundedConnector
+
+    clock = FakeClock()
+    resolves, connects, writes, tls, timeouts, closes = [], [], [], [], [], []
+    body = json.dumps(answer(style)).encode()
+    response = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\n\r\n"
+        + body
+    )
+    read_fd, write_fd = os.pipe()
+
+    class Resolver:
+        def resolve(self, host, port, budget):
+            resolves.append((host, port))
+            address = "10.1.2.3" if allowed else "169.254.169.254"
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    (address, port),
+                )
+            ]
+
+    class Socket:
+        def __init__(self, *args):
+            self.response = response
+
+        def setsockopt(self, *args):
+            pass
+
+        def settimeout(self, timeout):
+            timeouts.append(timeout)
+
+        def connect(self, address):
+            connects.append(address)
+            clock.monotonic_value += 1
+
+        def send(self, value):
+            writes.append(bytes(value))
+            return len(value)
+
+        def recv(self, count):
+            result, self.response = self.response[:count], self.response[count:]
+            return result
+
+        def fileno(self):
+            return read_fd
+
+        def close(self):
+            closes.append(True)
+
+    class TLS:
+        # A TLS test stand-in, without crypto/network: the verified SSLContext
+        # and original SNI reach the same upgrade boundary as production.
+        def __init__(self, stream, context, hostname, timeout):
+            tls.append((context.verify_mode, context.check_hostname, hostname, timeout))
+            self.stream = stream
+            clock.monotonic_value += 1
+
+        def read(self, count, timeout=None):
+            self.stream.settimeout(timeout)
+            return self.stream.recv(count)
+
+        def write(self, value, timeout=None):
+            self.stream.settimeout(timeout)
+            self.stream.sendall(value)
+
+        def get_extra_info(self, name):
+            return None
+
+    monkeypatch.setattr(attempt_io, "TLSinTLSStream", TLS)
+    monkeypatch.setattr(
+        custom_http,
+        "BoundedConnector",
+        lambda **options: BoundedConnector(
+            resolver=Resolver(),
+            socket_factory=Socket,
+            **options,
+        ),
+    )
+    monkeypatch.setenv("HTTPS_PROXY", "http://unwanted-proxy.invalid:1234")
+    factory = EndpointClientFactory(clock=clock, max_retries=0)
+    snapshot = captured(tmp_path, style, authentication="none")
+    try:
+        result = factory.create(snapshot).respond(
+            ModelRequest(ModelRef(ENDPOINT, "Opaque/Case"), None, ()),
+            deadline=5,
+        )
+        assert resolves == [("models.example", 443)]
+        if allowed:
+            assert result.response.blocks[0].text == "ok"
+            assert connects == [("10.1.2.3", 443)]
+            assert tls == [(ssl.CERT_REQUIRED, True, "models.example", 4)]
+            assert all(0 < value <= 5 for value in timeouts) and timeouts[-1] == 3
+            packet = b"".join(writes).lower()
+            assert b"host: models.example" in packet
+            assert b"authorization:" not in packet and b"x-api-key:" not in packet
+        else:
+            assert result.response is None
+            assert connects == tls == writes == []
+    finally:
+        factory.close()
+        os.close(read_fd)
+        os.close(write_fd)
+    assert closes == ([True] if allowed else [])
+
+
+@pytest.mark.parametrize(
+    "style,module_name,class_name",
+    [
+        ("openai", "openai", "OpenAI"),
+        ("anthropic", "anthropic", "Anthropic"),
+    ],
+)
+@pytest.mark.parametrize("failure_type", [OSError, KeyboardInterrupt])
+def test_sdk_constructor_failure_keeps_the_owned_http_cleanup_reachable(
+    tmp_path,
+    monkeypatch,
+    style,
+    module_name,
+    class_name,
+    failure_type,
+):
+    import importlib
+
+    sdk = getattr(importlib.import_module(module_name), class_name)
+    initialize = sdk.__init__
+    real_close = httpx.HTTPTransport.close
+    closes = []
+    faults = {"enabled": True}
+
+    def fail_after_initialize(self, **options):
+        initialize(self, **options)
+        raise failure_type("injected SDK constructor failure")
+
+    def failed_close(self):
+        closes.append(True)
+        if faults["enabled"] and len(closes) <= 2:
+            raise OSError("injected transport cleanup failure")
+        real_close(self)
+
+    monkeypatch.setattr(sdk, "__init__", fail_after_initialize)
+    monkeypatch.setattr(httpx.HTTPTransport, "close", failed_close)
+    factory = EndpointClientFactory(clock=FakeClock())
+    try:
+        with pytest.raises(failure_type, match="constructor failure"):
+            factory.create(captured(tmp_path, style, authentication="none"))
+        assert len(closes) == 1
+        with pytest.raises(OSError, match="transport cleanup failure"):
+            factory.invalidate_all()
+        assert len(closes) == 2
+        factory.invalidate_all()
+        assert len(closes) == 3
+        factory.close()
+        assert len(closes) == 3
+    finally:
+        faults["enabled"] = False
+        factory.close()
+
+
+@pytest.mark.parametrize("style", ["openai", "anthropic"])
+def test_custom_stream_fallback_keeps_route_auth_tool_codec_and_attempt_ledger(
+    tmp_path, style
+):
+    import json
+    from pathlib import Path
+
+    from agent_alfred.messages import Message, TextBlock, ToolCallBlock, ToolResultBlock
+    from agent_alfred.model import ToolSpec
+
+    fixture = Path(__file__).parent / "fixtures" / "issue14" / (style + "-tool.json")
+    payload = json.loads(fixture.read_text())
+    seen = []
+
+    def send(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"}, content=b""
+            )
+        return httpx.Response(200, json=payload)
+
+    config = replace(captured(tmp_path, style, authentication="none"), stream=True)
+    request = ModelRequest(
+        ModelRef(ENDPOINT, "Opaque/Case"),
+        None,
+        (
+            Message("user", (TextBlock("weather"),)),
+            Message(
+                "assistant", (ToolCallBlock("prior-call", "weather", {"city": "Oslo"}),)
+            ),
+            Message("user", (ToolResultBlock("prior-call", (TextBlock("sunny"),)),)),
+        ),
+        tools=(ToolSpec("weather", "Weather", {"type": "object"}),),
+    )
+    with httpx.Client(transport=httpx.MockTransport(send)) as http:
+        factory = EndpointClientFactory(
+            clock=FakeClock(), http_client=http, max_retries=0
+        )
+        try:
+            result = factory.create(config).respond(request)
+            assert result.response.stop_reason == "tool_use"
+            tool = next(
+                block
+                for block in result.response.blocks
+                if isinstance(block, ToolCallBlock)
+            )
+            assert (tool.id, tool.name, dict(tool.input)) == (
+                "opaque-3",
+                "weather",
+                {"city": "Oslo"},
+            )
+            assert [attempt.outcome for attempt in result.attempts] == [
+                "aborted",
+                "committed",
+            ]
+            assert result.attempts[0].usage.total_input_tokens is None
+            assert result.attempts[1].usage.output_tokens == 4
+            raw_input = "prompt_tokens" if style == "openai" else "input_tokens"
+            assert result.attempts[1].usage.raw[raw_input] == 20
+            bodies = [json.loads(req.content) for req in seen]
+            assert [body.get("stream", False) for body in bodies] == [True, False]
+            if style == "openai":
+                assert bodies[1]["messages"][-1] == {
+                    "role": "tool",
+                    "tool_call_id": "prior-call",
+                    "content": "sunny",
+                }
+            else:
+                block = bodies[1]["messages"][-1]["content"][0]
+                assert (
+                    block["type"] == "tool_result"
+                    and block["tool_use_id"] == "prior-call"
+                )
+            assert len({str(req.url) for req in seen}) == 1
+            assert all(
+                "authorization" not in req.headers and "x-api-key" not in req.headers
+                for req in seen
+            )
+        finally:
+            factory.close()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.1",
+        "https://0177.0.0.1",
+        "http://0x7f000001",
+        "https://2130706433",
+        "http://127.0.0.1.",
+    ],
+)
+def test_ambiguous_numeric_addresses_are_rejected_before_any_resolution(url):
+    from agent_alfred.endpoint_definitions import (
+        InvalidEndpointDefinition,
+        normalize_base_url,
+    )
+
+    with pytest.raises(InvalidEndpointDefinition):
+        normalize_base_url(url)

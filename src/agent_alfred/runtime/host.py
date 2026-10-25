@@ -1512,7 +1512,7 @@ class RuntimeHost:
             raise ModelSettingsError("settings_invalid")
         if type(body.get("endpoint_id")) is not str:
             raise ModelSettingsError("settings_invalid")
-        if type(body.get("model_id")) is not str:
+        if type(body.get("model_id")) is not str or not body["model_id"].strip():
             raise ModelSettingsError("settings_invalid")
         if op == "pin" and "wire_style_override" in body and (
             type(body["wire_style_override"]) is not str

@@ -86,6 +86,31 @@ def test_invalid_manual_protocol_does_not_leave_a_partial_pin(tmp_path, style):
         host.close()
 
 
+@pytest.mark.parametrize("model_id", ["", "   "])
+def test_empty_manual_model_id_is_rejected_without_publishing_an_unreadable_pin(
+    tmp_path, model_id
+):
+    host, store, _ = _host_with_store(tmp_path)
+    try:
+        api = DashboardApi(facade=host)
+        _, saved = create(api)
+        assert (
+            api.mutate_settings(
+                dict(
+                    op="pin",
+                    expected_revision=1,
+                    endpoint_id=saved["endpoint_id"],
+                    model_id=model_id,
+                    wire_style_override="openai",
+                )
+            )[0]
+            == 400
+        )
+        assert store.snapshot().revision == 1
+    finally:
+        host.close()
+
+
 def test_custom_support_evidence_expires_by_generation_but_audit_stays(tmp_path):
     from agent_alfred.endpoints import resolve_model
     from agent_alfred.evals.deterministic.test_custom_endpoint_transport import captured
@@ -360,3 +385,124 @@ def test_reread_retires_custom_support_and_observation_and_keeps_old_secrets_pro
         assert store.snapshot().assignments.primary.endpoint_id == endpoint
     finally:
         host.close()
+
+
+def test_same_model_under_two_endpoints_uses_each_frozen_role_credential_and_price(
+    tmp_path,
+):
+    import json
+    from decimal import Decimal
+
+    import httpx2 as httpx
+
+    from agent_alfred.catalog import CatalogState
+    from agent_alfred.clock import FakeClock
+    from agent_alfred.endpoint_factory import EndpointClientFactory
+    from agent_alfred.evals.deterministic.test_custom_endpoint_transport import answer
+    from agent_alfred.model import ModelRef, ModelRequest
+    from agent_alfred.pricing import PriceQuote, StaticPriceBook
+
+    sent = []
+
+    def send(request):
+        sent.append(request)
+        return httpx.Response(200, json=answer("openai"))
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as http:
+        factory = EndpointClientFactory(clock=FakeClock(), http_client=http)
+        host, store, provider = _host_with_store(
+            tmp_path,
+            factory=factory,
+            environ={
+                "KEY_ONE": "first-endpoint-key",
+                "KEY_TWO": "second-endpoint-key",
+            },
+        )
+        api = DashboardApi(facade=host)
+        try:
+            _, a = create(
+                api, authentication={"mode": "environment", "variable": "KEY_ONE"}
+            )
+            _, b = create(
+                api,
+                request_id="second-endpoint",
+                expected_revision=1,
+                authentication={"mode": "environment", "variable": "KEY_TWO"},
+            )
+            first, second = a["endpoint_id"], b["endpoint_id"]
+            # Same display name, URL and model name: identity still owns keys.
+            for revision, endpoint in [(2, first), (3, second)]:
+                assert (
+                    api.mutate_settings(
+                        dict(
+                            op="pin",
+                            expected_revision=revision,
+                            endpoint_id=endpoint,
+                            model_id="deepseek-v4-flash",
+                            wire_style_override="openai",
+                        )
+                    )[0]
+                    == 200
+                )
+            for revision, endpoint, slot in [
+                (4, first, "primary"),
+                (5, second, "retrieval_gate"),
+            ]:
+                assert (
+                    api.mutate_settings(
+                        dict(
+                            op="assign",
+                            expected_revision=revision,
+                            endpoint_id=endpoint,
+                            model_id="deepseek-v4-flash",
+                            slot=slot,
+                        )
+                    )[0]
+                    == 200
+                )
+            config = provider.capture()
+            for frozen in (config, config.for_retrieval_gate()):
+                factory.create(frozen).respond(
+                    ModelRequest(
+                        ModelRef(
+                            frozen.endpoint_id,
+                            frozen.model_id,
+                        ),
+                        None,
+                        (),
+                    )
+                )
+            assert [request.headers["authorization"] for request in sent] == [
+                "Bearer first-endpoint-key",
+                "Bearer second-endpoint-key",
+            ]
+            assert factory.transport_pool.client_for(config) is not (
+                factory.transport_pool.client_for(config.for_retrieval_gate())
+            )
+            # A custom destination does not inherit the packaged namesake's
+            # price; its own catalog quote cannot migrate to another endpoint.
+            static = StaticPriceBook.packaged()
+            assert (
+                static.quote("opencode-go", "deepseek-v4-flash", "output") is not None
+            )
+            assert static.quote(first, "deepseek-v4-flash", "output") is None
+            factory.transport_pool.store_catalog(
+                first,
+                CatalogState(
+                    "fresh",
+                    prices={
+                        "deepseek-v4-flash": {
+                            "output": PriceQuote(Decimal("7"), "catalog")
+                        },
+                    },
+                ),
+            )
+            book = factory.catalog_prices()
+            assert book.quote(
+                first, "deepseek-v4-flash", "output"
+            ).unit_price == Decimal("7")
+            assert book.quote(second, "deepseek-v4-flash", "output") is None
+            assert "first-endpoint-key" not in json.dumps(host.connections())
+            assert "second-endpoint-key" not in store._path.read_text()
+        finally:
+            host.close()
