@@ -2,6 +2,7 @@ import {node} from './dom.js';
 import {confirmLeave} from './shell.js';
 import {dashboard} from './app.js';
 import {settingsFocus} from './settings-focus.js';
+import {manualModelPin} from './model-pin.js';
 
 /** @typedef {Record<string, any>} Wire */
 /** @typedef {{generation:number,instance:string,request:number,afterRead:number,revision:number|null}} Comparison */
@@ -13,7 +14,7 @@ const ERRORS = /** @type {Record<string,string>} */ ({
   stale_revision:'版本冲突：草稿仍按原版本保留，请核对当前保存值。',
   external_change:'磁盘已被外部改动，写入已拒绝；当前值仍是内存 last-known-good。刷新或重新读取 .env 不能解决此冲突。',
   mutation_in_flight:'另一项设置正在保存，请稍后明确重试。', busy:'当前有运行占用，请核对阻挡本次操作的 Run。',
-  endpoint_unconfigured:'缺少该端点凭据。', invalid_probe_target:'该模型已不再是已保存的指派目标。',
+  endpoint_unconfigured:'该端点的地址或认证尚未配置齐备。', invalid_probe_target:'该模型已不再是已保存的指派目标。',
   model_unsupported:'模型形状不受支持。', admission_failed:'准入故障，不能据此断言没有任何记录。',
   recording_unavailable:'记录服务不可用，请核对已有运行记录。', settings_invalid:'设置无效或不可读，原文件不会被覆盖。',
   settings_schema_newer:'设置来自较新版本，禁止写回。', not_assignable:'该模型尚不符合指派条件。', pin_assigned:'已指派模型不能取消钉选。',
@@ -40,10 +41,11 @@ export function modelsPage(root, csrf) {
   const pageNotice = node('p', '正在读取模型设置…'); pageNotice.setAttribute('role', 'status');
   const refresh = node('button', '核对当前模型设置');
   const assignments = node('section'); assignments.setAttribute('aria-label', '模型指派');
+  const manualMount=node('div');
   const list = node('div'); list.setAttribute('aria-label', '模型候选');
   const toolbar=node('div');toolbar.className='settings-toolbar';toolbar.append(pageNotice,refresh);
   assignments.className='settings-group sy-panel';list.className='settings-catalog';
-  root.append(toolbar, assignments, list);
+  root.append(toolbar, assignments, manualMount, list);
   /** @type {Map<string,Draft>} */ const drafts = new Map();
   /** @type {Map<string,Wire>} */ const receipts = new Map();
   /** @type {Map<string,boolean>} */ const expanded = new Map();
@@ -54,6 +56,7 @@ export function modelsPage(root, csrf) {
   let anchor = '', settingsConflict = '';
   const reads = new AbortController();
   /** @type {Wire|null} */ let restore = null;
+  const manual=manualModelPin(manualMount,{csrf,readModels:()=>read(),onModels:body=>accept(body,true)});
 
   /** @param {Wire} model @param {string} field */
   function fieldDraft(model, field) {
@@ -96,8 +99,11 @@ export function modelsPage(root, csrf) {
   /** @param {Wire} body @param {boolean} ownWrite */
   function accept(body, ownWrite=false) {
     if (!alive || !root.isConnected) return false;
+    if(body.process_instance_id && instance && body.process_instance_id!==instance)return false;
+    if(!instance && body.process_instance_id)instance=body.process_instance_id;
     if (current && body.revision < current.revision) return false;
     current = body;
+    if(ownWrite && !settingsConflict)pageNotice.textContent=`设置 revision ${body.revision}；单项保存，各项互不代存。`;
     for (const group of body.endpoints || []) for (const model of group.models || []) {
       for (const field of ['display', 'style', ...DIMENSIONS]) {
         const draft = drafts.get(JSON.stringify([model.endpoint_id, model.model_id, field]));
@@ -108,13 +114,13 @@ export function modelsPage(root, csrf) {
         } else if (ownWrite && saved===draft.baseline) draft.revision=body.revision;
       }
     }
-    render();
+    manual.sync(current,connected,instance);render();
     return true;
   }
   /** @param {string} [endpoint] @param {boolean} [force] */
   async function read(endpoint, force=false) {
-    if (!alive) return;
-    if (endpoint && catalogs.has(endpoint)) return;
+    if (!alive) return null;
+    if (endpoint && catalogs.has(endpoint)) return null;
     if (endpoint) catalogs.add(endpoint);
     const request = ++readSequence, epoch=generation;
     // Capture the failure owner when the read starts, not when it returns.
@@ -124,11 +130,11 @@ export function modelsPage(root, csrf) {
     const params = new URLSearchParams();
     if (endpoint) params.set('expand',endpoint);
     if (force) params.set('refresh','1');
-    render();
+    manual.readStarted();render();
     try {
       const response = await fetch('/api/models'+(params.size?'?'+params:''),{signal:reads.signal});
       const body = await response.json();
-      if (!alive || epoch!==generation || request!==readSequence) return;
+      if (!alive || epoch!==generation || request!==readSequence) return null;
       if (!response.ok) throw new Error(body.code || 'read_unavailable');
       if (accept(body)) {
         if(body.status==='ok')for(const group of body.endpoints || [])for(const model of group.models || [])for(const field of ['display','style',...DIMENSIONS]) {
@@ -143,6 +149,7 @@ export function modelsPage(root, csrf) {
               && comparison.generation===generation && comparison.instance===instance && request>comparison.afterRead)receipt.comparison=null;
         }
         pageNotice.textContent=settingsConflict || (!connected ? '连接尚未同步；设置为当前 HTTP 观察，草稿可编辑，写入暂停。' : body.status==='ok' ? `设置 revision ${body.revision}；单项保存，各项互不代存。` : `设置不可用：${body.status}；读取失败不表示无指派。`);
+        return body;
       }
     } catch {
       if (alive && epoch===generation && request===readSequence) pageNotice.textContent='模型设置读取失败；已有内容仅为旧观察，草稿保留。请明确重试。';
@@ -150,6 +157,7 @@ export function modelsPage(root, csrf) {
       if (endpoint) catalogs.delete(endpoint);
       if (alive && epoch===generation) render();
     }
+    return null;
   }
   refresh.onclick=()=>void read();
   const onFocus=()=>void read();
@@ -305,14 +313,17 @@ export function modelsPage(root, csrf) {
     list.replaceChildren();
     for (const group of current.endpoints || []) {
       const section=node('section');section.className='settings-group sy-panel';section.dataset.endpoint=group.endpoint_id;
-      const header=node('header'),heading=node('h2',group.endpoint_id),body=node('div'),controls=node('div'),grid=node('div');
+      const header=node('header'),heading=node('h2',group.display_name || group.definition?.display_name || group.endpoint_id),body=node('div'),controls=node('div'),grid=node('div');
       header.className='sy-panel-header';heading.className='sy-panel-eyebrow';body.className='settings-group-body';controls.className='settings-actions';grid.className='settings-grid sy-row-list';
       const connection=node('p',`连接：${CONNECTION[group.observation?.state] || group.observation?.state || '未知'} ${group.observation?.reason || ''} ${group.observation?.checked_at || ''} ${group.observation?.checked_via || ''}`);connection.dataset.dimension='connection';
       connection.className='settings-group-description';
-      const catalog=node('p',`目录：${CATALOG[group.catalog.health] || group.catalog.health}；上次成功 ${group.catalog.last_success_at || '尚无'} ${group.catalog.last_error || ''} ${group.catalog.retry_at?'重试 '+group.catalog.retry_at:''}`);catalog.dataset.dimension='catalog';
-      const open=node('button','展开此端点');open.dataset.focusKey=JSON.stringify([group.endpoint_id,'expand']);open.disabled=!connected;open.onclick=()=>void read(group.endpoint_id);
-      const reload=node('button',catalogs.has(group.endpoint_id)?'目录读取中…':'刷新目录');reload.dataset.focusKey=JSON.stringify([group.endpoint_id,'refresh']);reload.disabled=catalogs.has(group.endpoint_id)||!connected;reload.onclick=()=>void read(group.endpoint_id,true);
-      header.append(heading,connection);controls.append(catalog,open,reload);body.append(controls,grid);section.append(header,body);
+      const catalogDisabled=group.catalog_enabled===false || group.origin==='unknown';
+      const catalog=node('p',catalogDisabled?'目录：未启用；手动钉选无需目录。':`目录：${CATALOG[group.catalog.health] || group.catalog.health}；上次成功 ${group.catalog.last_success_at || '尚无'} ${group.catalog.last_error || ''} ${group.catalog.retry_at?'重试 '+group.catalog.retry_at:''}`);catalog.dataset.dimension='catalog';
+      const open=node('button','展开此端点');open.dataset.focusKey=JSON.stringify([group.endpoint_id,'expand']);open.disabled=!connected||catalogDisabled;open.onclick=()=>void read(group.endpoint_id);
+      const reload=node('button',catalogs.has(group.endpoint_id)?'目录读取中…':'刷新目录');reload.dataset.focusKey=JSON.stringify([group.endpoint_id,'refresh']);reload.disabled=catalogs.has(group.endpoint_id)||!connected||catalogDisabled;reload.onclick=()=>void read(group.endpoint_id,true);
+      const identity=node('p',`${group.origin==='custom'?'自定义端点':group.origin==='builtin'?'内置端点 · 只读':'端点身份不可用'} · endpoint_id：${group.endpoint_id}`);identity.className='settings-metadata';
+      const configuration=node('p',`${group.configured===false?'未配置：'+(group.configuration_issue || 'endpoint_unconfigured')+'；合法钉选与指派不受影响，调用时将拒绝缺项。':group.configured===true?'配置齐备；不代表连接已验证。':'配置状态未知。'}${group.definition?.authentication?.mode==='none'?' 无需密钥。':''}${group.application_state?' 应用状态：'+group.application_state+'。':''}`);configuration.className='setting-help';
+      header.append(heading,connection);controls.append(identity,configuration,catalog,open,reload);body.append(controls,grid);section.append(header,body);
       if (!group.models.length) grid.append(node('p','暂无候选；目录尚未获取、失败或为空均不代表当前无指派。'));
       for (const model of group.models) {
         const key=modelKey(model), row=node('article');row.className='model-row sy-row';row.dataset.model=`${model.endpoint_id}:${model.model_id}`;row.dataset.modelKey=key;
@@ -342,7 +353,7 @@ export function modelsPage(root, csrf) {
         probe.append(node('h4','真实调用测试'),node('p',`${model.endpoint_id} / ${model.model_id} · 仅按已保存设置测试；可能产生费用，未保存编辑不会纳入。`));
         const button=node('button','测试真实调用（可能计费）');button.dataset.focusKey=JSON.stringify([model.endpoint_id,model.model_id,'probe']);button.disabled=!model.probe_enabled||!connected||Boolean(receipts.get(key)?.pending);button.onclick=()=>void inferenceProbe(model);probe.append(button);
         button.className='sy-button-accent';
-        if(!model.probe_enabled)probe.append(node('p',!model.probe?'需先钉选并指派此模型。':'缺少该端点凭据。'));
+        if(!model.probe_enabled)probe.append(node('p',!model.probe?'需先钉选并指派此模型。':group.configured===false?`端点未配置：${group.configuration_issue || 'endpoint_unconfigured'}`:group.application_state && group.application_state!=='applied'?`端点配置尚未应用：${group.application_state}`:model.reason || '当前不符合测试条件。'));
         const receipt=receipts.get(key);if(receipt?.message)probe.append(node('p',receipt.message));
         if(receipt?.runId)probe.append(runLink(model,receipt.runId,`查看探针 Run ${receipt.runId}`));
         if(receipt?.blockingRun)probe.append(runLink(model,receipt.blockingRun,`查看阻挡本次操作的 Run ${receipt.blockingRun}`));
@@ -371,6 +382,7 @@ export function modelsPage(root, csrf) {
       }
       pageNotice.textContent='实例已变更，正在核对当前设置。';
     }
+    manual.sync(current,connected,instance);
     if(changed || resumed)void read();
     if(!connected && connectivityChanged){
       generation++;readSequence++;
@@ -388,9 +400,9 @@ export function modelsPage(root, csrf) {
   });
   void read();
   return {
-    getLeaveState:()=>({dirty:[...drafts.values()].some(unsubmitted),pending:[...drafts.values()].some(d=>d.pending)||[...receipts.values()].some(r=>r.pending),summary:'模型设置有未保存输入；已提交设置或探针不会因离开而撤销。'}),
+    getLeaveState:()=>({dirty:manual.leaveState().dirty||[...drafts.values()].some(unsubmitted),pending:manual.leaveState().pending||[...drafts.values()].some(d=>d.pending)||[...receipts.values()].some(r=>r.pending),summary:'模型设置有未保存输入；已提交设置或探针不会因离开而撤销。'}),
     captureSource:()=>({route:'/models',kind:'model',anchor,process_instance_id:instance}),
     restoreSource:(/** @type {Wire} */ source)=>{if(source?.anchor){anchor=source.anchor;expanded.set(anchor,true);restore=source;render();}},
-    close(){alive=false;generation++;reads.abort();stop();focus.close();window.removeEventListener('focus',onFocus);},
+    close(){alive=false;generation++;reads.abort();stop();focus.close();manual.close();window.removeEventListener('focus',onFocus);},
   };
 }
