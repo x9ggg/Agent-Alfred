@@ -1,4 +1,5 @@
 import {node} from './dom.js';
+import {settingsFocus} from './settings-focus.js';
 
 /** @typedef {Record<string, any>} Wire */
 const STORAGE='alfred.endpoint-delete.v1';
@@ -49,6 +50,7 @@ export function endpointDeletion(root,options) {
   check.addEventListener('change',()=>{confirmed=check.checked;update();});
   const actions=node('div');actions.className='settings-endpoint-actions';actions.append(review,lookup,remove,cancel);
   body.append(identity,impact,references,models,label,actions,fact,receipt);panel.append(header,body);root.append(panel);
+  const focus=settingsFocus(panel);
   review.onclick=()=>void compare();lookup.onclick=()=>void reconcile();remove.onclick=()=>void submit();
   cancel.onclick=()=>{
     if(pending || checking)return;
@@ -117,6 +119,7 @@ export function endpointDeletion(root,options) {
     if(target.process_instance_id!==instance || target.settings_revision!==current?.settings_revision){reviewed=false;confirmed=false;message='实例或设置版本已变化，请重新核对。';update();return;}
     frozen={endpoint_id:target.endpoint_id,endpoint_revision:target.endpoint_revision,settings_revision:target.settings_revision,process_instance_id:instance,save_state:'unknown',application_state:'unknown'};
     const submitted=frozen,epoch=generation,attempt=++sequence;
+    const focusRequest=document.activeElement===remove?focus.capture():null;
     pending=true;status='pending';message='正在提交已确认的删除…';confirmed=false;reviewed=false;persist();update();
     try {
       const response=await fetch('/api/connections/endpoints',{method:'POST',headers:{'Content-Type':'application/json','x-agent-alfred-csrf':options.csrf()},body:JSON.stringify({op:'delete',endpoint_id:submitted.endpoint_id,expected_revision:submitted.settings_revision})});
@@ -125,7 +128,9 @@ export function endpointDeletion(root,options) {
       if(response.ok && result.endpoint_id===submitted.endpoint_id && result.process_instance_id===instance && result.settings_revision>submitted.settings_revision && result.save_state==='saved') {
         frozen={...submitted,save_state:'saved',application_state:result.application_state};status='deleted';
         message=result.application_state==='applied'?'已确认删除；运行历史和环境文件已保留。':'删除已保存，资源尚未完成清理。';
-        if(result.connections)options.onConnections(result.connections);options.onChanged();fact.focus({preventScroll:true});
+        // Restore before the Connections redraw hides the submitted action.
+        focus.restore(focusRequest,fact);
+        if(result.connections)options.onConnections(result.connections);options.onChanged();
       } else if(!response.ok) {
         frozen={...submitted,save_state:result.save_state || 'unknown',application_state:result.application_state || 'unknown'};
         status=result.save_state==='unknown'?'uncertain':result.save_state==='saved'?'unknown':'failed';
@@ -186,6 +191,6 @@ export function endpointDeletion(root,options) {
       if(connected && current && frozen && ['unknown','uncertain'].includes(status) && !autoChecked){autoChecked=true;void reconcile();}
     },
     leaveState:()=>({dirty:confirmed,pending,summary:'删除确认尚未提交；离开会撤销勾选，已提交的删除仍可能完成，冻结身份会保留供核对。'}),
-    close(){alive=false;generation++;sequence++;read++;confirmed=false;if(status==='pending')status='unknown';persist();},
+    close(){alive=false;focus.close();generation++;sequence++;read++;confirmed=false;if(status==='pending')status='unknown';persist();},
   };
 }

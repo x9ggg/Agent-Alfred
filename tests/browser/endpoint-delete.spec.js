@@ -20,6 +20,47 @@ async function open(page,identity) {
   return panel;
 }
 
+for(const intent of ['keyboard_submit','new_draft','new_draft_then_blur']) {
+  test(`delayed delete respects ${intent} focus intent without another write`,async({page})=>{
+    const server=await memoryServer();
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    try {
+      const saved=await create(page,server.origin);
+      await page.goto(server.origin+'/connections');
+      const panel=await open(page,saved.endpoint_id);
+      let writes=0,arrived;
+      const received=new Promise(resolve=>{arrived=resolve;});
+      await page.route('**/api/connections/endpoints',async route=>{
+        if(route.request().method()!=='POST')return route.continue();
+        writes++;const response=await route.fetch();arrived();await held;await route.fulfill({response});
+      });
+      await panel.getByRole('checkbox').check();
+      await panel.getByRole('button',{name:'确认删除端点',exact:true}).focus();
+      await page.keyboard.press('Enter');await received;
+      const draft=page.getByRole('region',{name:'新建自定义端点',exact:true}).getByRole('textbox',{name:'端点显示名',exact:true});
+      if(intent!=='keyboard_submit') {
+        await draft.fill('删除在途时的新草稿');
+        if(intent==='new_draft_then_blur')await draft.evaluate(input=>input.blur());
+      }
+      release();
+      const fact=panel.getByRole('status');
+      await expect(fact).toContainText('已确认删除');
+      if(intent==='keyboard_submit')await expect(fact).toBeFocused();
+      else {
+        await expect(draft).toHaveValue('删除在途时的新草稿');
+        if(intent==='new_draft_then_blur')await expect(page.locator('body')).toBeFocused();
+        else {
+          await expect(draft).toBeFocused();
+          await page.keyboard.type('继续输入');
+          await expect(draft).toHaveValue('删除在途时的新草稿继续输入');
+        }
+      }
+      expect(writes).toBe(1);
+    } finally {release?.();await server.close();}
+  });
+}
+
 test('lost delete response reconciles the exact tombstone without another write or recreating a namesake',async({page})=>{
   const server=await memoryServer();
   try {

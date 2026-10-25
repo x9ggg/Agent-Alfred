@@ -461,8 +461,7 @@ class DashboardApi:
         except ModelSettingsError as exc:
             return self._endpoint_failure(exc)
 
-    @staticmethod
-    def _endpoint_failure(exc):
+    def _endpoint_failure(self, exc):
         status = (
             409 if exc.code in {"settings_conflict", "create_request_conflict",
                                "endpoint_readonly", "endpoint_in_use", "pin_assigned"}
@@ -478,7 +477,7 @@ class DashboardApi:
         return status, {
             "code": exc.code, "cause": exc.cause,
             "save_state": exc.save_state, "application_state": exc.application_state,
-            **exc.details,
+            **(self._facade.settings_error_details(exc.details) if exc.details else {}),
         }
 
     def mcp_control(self, body):

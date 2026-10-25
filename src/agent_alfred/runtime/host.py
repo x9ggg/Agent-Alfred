@@ -1651,6 +1651,13 @@ class RuntimeHost:
         self.mutate_model_settings(expected, transform)
         return self.models()
 
+    def settings_error_details(self, details: dict) -> dict:
+        """Project public diagnostics without exposing raw data on failure."""
+        try:
+            return self._redactor.redact_jsonable(details)
+        except Exception:
+            return {}
+
     def apply_endpoint_settings(self, body: dict) -> dict:
         from agent_alfred.endpoint_definitions import (
             CreationReceipt,

@@ -110,6 +110,52 @@ def test_delete_rechecks_pins_and_both_assignments_without_partial_changes(tmp_p
         host.close()
 
 
+def test_delete_blocker_details_redact_credentials_and_fail_closed(
+    tmp_path, monkeypatch
+):
+    secret = "synthetic-delete-credential-26"
+    host, store, _ = _host_with_store(tmp_path, environ={"MY_CREDENTIAL": secret})
+    api = DashboardApi(facade=host)
+    try:
+        identity = create(api)[1]["endpoint_id"]
+        model_id = "echo-" + secret
+        change(api, store, "pin", identity, model_id, wire_style_override="openai")
+        change(
+            api, store, "pin", identity, "public-model", wire_style_override="openai"
+        )
+        change(api, store, "assign", identity, model_id, slot="primary")
+        before, raw = store.snapshot(), store._path.read_bytes()
+        expected = [
+            {"model_id": "echo-***", "pinned": True, "assignment_slots": ["primary"]},
+            {"model_id": "public-model", "pinned": True, "assignment_slots": []},
+        ]
+        status, connections = api.connections()
+        assert status == 200 and secret not in json.dumps(connections)
+        assert connections["endpoints"][-1]["deletion_blockers"] == expected
+        status, rejected = delete(api, identity, before.revision)
+        assert status == 409 and secret not in json.dumps(rejected)
+        assert rejected == {
+            "code": "endpoint_in_use", "cause": None,
+            "save_state": "not_saved", "application_state": "not_applied",
+            "endpoint_id": identity, "deletion_blockers": expected,
+        }
+
+        def fail_redaction(_value):
+            raise ValueError(secret)
+
+        monkeypatch.setattr(host._redactor, "redact_jsonable", fail_redaction)
+        status, closed = delete(api, identity, before.revision)
+        assert status == 409
+        assert closed == {
+            "code": "endpoint_in_use", "cause": None,
+            "save_state": "not_saved", "application_state": "not_applied",
+        }
+        assert store.snapshot() == before and store._path.read_bytes() == raw
+        assert before.pins[-2].model_id == model_id
+    finally:
+        host.close()
+
+
 def test_delete_run_gate_and_target_errors_remain_distinct(tmp_path):
     gate = threading.Event()
     model = ScriptedModel(
