@@ -18,6 +18,7 @@ ASSETS = {
     "/assets/inbox-runs.css": ("inbox-runs.css", "text/css"),
     "/assets/settings-focus.js": ("settings-focus.js", "text/javascript"),
     "/assets/models.js": ("models.js", "text/javascript"),
+    "/assets/model-pin.js": ("model-pin.js", "text/javascript"),
     "/assets/connections.js": ("connections.js", "text/javascript"),
     "/assets/endpoint-create.js": ("endpoint-create.js", "text/javascript"),
     "/assets/settings.css": ("settings.css", "text/css"),
