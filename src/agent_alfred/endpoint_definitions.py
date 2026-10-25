@@ -9,8 +9,6 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx2
-
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z", re.ASCII)
 _CUSTOM_ID = re.compile(r"custom-[0-9a-f]{32}\Z", re.ASCII)
 
@@ -31,6 +29,8 @@ def variable_name(value: object) -> str:
 
 def normalize_base_url(value: object) -> str:
     """Validate without resolving. Actual connect policy is a transport concern."""
+    import httpx2
+
     if (
         type(value) is not str
         or not value
