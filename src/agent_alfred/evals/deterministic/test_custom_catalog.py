@@ -433,6 +433,154 @@ def test_late_custom_lookup_cannot_fill_current_models_or_prices(
         host.close()
 
 
+@pytest.mark.parametrize("late_failure", [False, True])
+def test_inflight_delete_and_namesake_never_revive_old_catalog_price_or_support(
+    tmp_path, late_failure
+):
+    from agent_alfred.catalog import CatalogPriceBook
+    from agent_alfred.evals.deterministic.test_custom_endpoint_creation import create
+    from agent_alfred.evals.deterministic.test_custom_endpoint_deletion import delete
+    from agent_alfred.evals.deterministic.test_support_overrides import override
+
+    entered, release = threading.Event(), threading.Event()
+    calls, old = [], []
+
+    def send(request):
+        calls.append(str(request.url))
+        first = len(calls) == 1
+        if first:
+            entered.set()
+            assert release.wait(3)
+        return response(
+            {"data": [{"id": "old" if first else "new",
+                       "pricing": {"prompt": 1, "completion": 2}}]},
+            status=503 if first and late_failure else 200,
+        )
+
+    host, store, _, api, pool = host_catalog(tmp_path, send)
+    thread = None
+    try:
+        declaration = dict(authentication={"mode": "none"}, catalog_kind="openai")
+        identity = create(api, **declaration)[1]["endpoint_id"]
+        captured = host._endpoint_registry.resolve(
+            identity, {}, settings_snapshot=store.snapshot()
+        )
+        host._support_overrides.record(override(
+            endpoint_id=identity, model_id="new",
+            effective_generation=captured.effective_generation,
+        ))
+        thread = threading.Thread(
+            target=lambda: old.append(host.models(expand=identity))
+        )
+        thread.start()
+        assert entered.wait(2)
+        assert delete(api, identity, store.snapshot().revision)[0] == 200
+        replacement = create(
+            api, "new-identity", store.snapshot().revision, **declaration
+        )[1]["endpoint_id"]
+        assert replacement != identity
+        current = host.models(expand=replacement)["endpoints"][-1]
+        assert [row["model_id"] for row in current["models"]] == ["new"]
+        assert current["models"][0]["support"] == "unknown"
+        release.set()
+        thread.join(3)
+        assert not thread.is_alive()
+        assert identity not in {row["endpoint_id"] for row in old[0]["endpoints"]}
+        assert pool.cached_catalog(identity) is None
+        assert CatalogPriceBook(pool).quote(identity, "old", "output") is None
+        assert CatalogPriceBook(pool).quote(replacement, "old", "output") is None
+        assert CatalogPriceBook(pool).quote(replacement, "new", "output") is not None
+        assert [r.model_id for r in pool.cached_catalog(replacement).models] == ["new"]
+        assert api.endpoint_receipt({"request_id": "create-once"})[1]["status"] == (
+            "deleted"
+        )
+        assert create(api, **declaration)[0] == 410
+        assert len(calls) == 2
+        assert host._support_overrides.for_run("run")  # Old audit remains.
+    finally:
+        release.set()
+        if thread is not None:
+            thread.join(3)
+        host.close()
+
+
+def test_saved_unapplied_delete_explicit_reread_retries_both_cleanup_owners(tmp_path):
+    import gc
+    import weakref
+    from dataclasses import replace
+
+    from agent_alfred.connections import CredentialOverlay
+    from agent_alfred.evals.deterministic.test_custom_endpoint_creation import create
+    from agent_alfred.evals.deterministic.test_custom_endpoint_deletion import delete
+    from agent_alfred.model import ModelAssignment
+
+    failure, references, closes = [True], [], []
+
+    class Resource(httpx.SyncByteStream):
+        def __init__(self):
+            references.append(weakref.ref(self))
+
+        def __iter__(self):
+            yield b'{"data":[]}'
+
+        def close(self):
+            closes.append("catalog")
+            if failure[0]:
+                raise OSError("controlled catalog cleanup failure")
+
+    class Client:
+        def close(self):
+            closes.append("model")
+            if failure[0]:
+                raise OSError("controlled model cleanup failure")
+
+    host, store, provider, api, _ = host_catalog(
+        tmp_path, lambda request: httpx.Response(200, stream=Resource())
+    )
+    pool = host._factory.transport_pool = VersionedTransportPool(
+        lambda _: Client(), close=lambda client: client.close()
+    )
+    selected = tmp_path / "selected.env"
+    selected.write_text("UNRELATED=fixture\n")
+    host._credentials = CredentialOverlay({}, str(selected))
+    try:
+        identity = create(
+            api, authentication={"mode": "none"}, catalog_kind="openai"
+        )[1]["endpoint_id"]
+        binding = host._endpoint_registry.resolve(
+            identity, {}, settings_snapshot=store.snapshot()
+        )
+        pool.client_for(replace(
+            provider.capture(), primary=ModelAssignment(identity, "m", "openai"),
+            primary_binding=binding, api_key=None,
+        ))
+        assert host.models(expand=identity)["endpoints"][-1]["catalog"]["health"] == (
+            "unavailable"
+        )
+        status, result = delete(api, identity, store.snapshot().revision)
+        assert status == 503
+        assert (result["save_state"], result["application_state"]) == (
+            "saved", "not_applied"
+        )
+        assert api.endpoint_receipt({"endpoint_id": identity})[1]["status"] == "deleted"
+        gc.collect()
+        assert references[0]() is not None
+        assert api.reread_env()[0] == 400  # Failed cleanup does not pretend recovery.
+        failure[0] = False
+        assert api.reread_env()[0] == 200
+        gc.collect()
+        assert references[0]() is None
+        receipt = api.endpoint_receipt({"endpoint_id": identity})[1]
+        assert (receipt["status"], receipt["application_state"]) == (
+            "deleted", "applied"
+        )
+        assert pool.cached_catalog(identity) is None
+        assert closes.count("model") == 2 and closes.count("catalog") >= 3
+    finally:
+        failure[0] = False
+        host.close()
+
+
 def test_encoded_prefix_is_preserved_and_other_raw_paths_are_rejected():
     from agent_alfred.attempt_io import AttemptIOBudget, bounded_http_io
     from agent_alfred.custom_catalog import CheckedCatalogTransport

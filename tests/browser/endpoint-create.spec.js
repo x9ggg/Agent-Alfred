@@ -54,6 +54,42 @@ test('create form saves only active branches and a restart retains stable identi
   } finally {await server.close();}
 });
 
+test('lost successful create followed by deletion reconciles the same deleted receipt',async({page})=>{
+  const server=await memoryServer();
+  const submissions=[];
+  let identity;
+  try {
+    await page.goto(server.origin+'/connections');
+    const form=await fill(page,'丢响应后删除的端点');
+    const {csrf_token}=await(await page.request.get(server.origin+'/api/entry')).json();
+    const headers={'x-agent-alfred-csrf':csrf_token};
+    await page.route('**/api/connections/endpoints',async route=>{
+      if(route.request().method()!=='POST')return route.continue();
+      submissions.push(route.request().postDataJSON());
+      const saved=await(await route.fetch()).json();
+      identity=saved.endpoint_id;
+      const removed=await page.request.post(server.origin+'/api/connections/endpoints',{
+        headers,data:{op:'delete',endpoint_id:identity,expected_revision:saved.settings_revision},
+      });
+      expect(removed.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await form.getByRole('button',{name:'保存新端点',exact:true}).click();
+    await expect(form.getByRole('status')).toContainText('该端点现已删除');
+    expect(submissions).toHaveLength(1);
+    const receiptURL=server.origin+'/api/connections/endpoints?'+new URLSearchParams({request_id:submissions[0].request_id});
+    const receipt=await(await page.request.get(receiptURL)).json();
+    expect(receipt).toMatchObject({status:'deleted',endpoint_id:identity,request_id:submissions[0].request_id});
+    const replay=await page.request.post(server.origin+'/api/connections/endpoints',{headers,data:submissions[0]});
+    expect(replay.status()).toBe(410);
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'模型',exact:true}).click();
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'连接',exact:true}).click();
+    expect(submissions).toHaveLength(1);
+    await expect(page.locator(`[data-endpoint="${identity}"]`)).toHaveCount(0);
+    expect((await(await page.request.get(receiptURL)).json()).status).toBe('deleted');
+  } finally {await server.close();}
+});
+
 for(const receipt of ['not_found','unavailable']) {
   test(`lost response with ${receipt} receipt preserves original request across reentry`,async({page})=>{
     const server=await memoryServer();

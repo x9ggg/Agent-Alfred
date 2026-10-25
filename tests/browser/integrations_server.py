@@ -13,11 +13,14 @@ from urllib.request import ProxyHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from agent_alfred.connections import CredentialOverlay
+from agent_alfred.evals.deterministic._offline_catalogs import use_offline_catalogs
 from agent_alfred.evals.deterministic.test_auth_probe import _endpoint
 from agent_alfred.integrations_http import TavilyHTTP
 from agent_alfred.messages import TextBlock, ToolCallBlock, ToolResultBlock
 from agent_alfred.model import ModelResponse, ScriptedModel, ScriptedModelFactory
+from agent_alfred.runtime.model_settings import ModelSettingsStore
 from agent_alfred.runtime.transport import VersionedTransportPool
+from agent_alfred.settings_commands import assign, pin
 from agent_alfred.wiring import build_dashboard
 
 
@@ -80,7 +83,10 @@ def main():
                     if "fault_publication" in value:
                         current["fault_publication"] = value["fault_publication"]
                     if "key" in value:
-                        path.write_text("TAVILY_API_KEY=" + value["key"] + "\n")
+                        path.write_text(
+                            "TAVILY_API_KEY=" + value["key"] + "\n"
+                            "OPENAI_API_KEY=browser-auth-synthetic\n"
+                        )
                     if "echo_keys" in value:
                         current["echo_keys"] = value["echo_keys"]
                     if "large_number" in value:
@@ -151,8 +157,18 @@ def main():
                 assert release.wait(10)
                 return {"status": 204}
 
+        state = Path(directory) / "state"
+        state.mkdir()
+        # A factory exposing only OpenAI must not keep a dangling default
+        # opencode assignment. Exercise chat with that same declared endpoint.
+        store = ModelSettingsStore(state / "model_settings.json")
+        store.mutate(0, lambda snapshot: assign(
+            pin(snapshot, endpoint_id="openai", model_id="offline-fixture",
+                wire_style_override="openai"),
+            slot="primary", endpoint_id="openai", model_id="offline-fixture",
+        ))
         dashboard = build_dashboard(
-            state_dir=Path(directory) / "state",
+            state_dir=state,
             port=int(os.environ.get("ALFRED_BROWSER_TEST_PORT", "17736")) + 6,
             credentials=CredentialOverlay({}, str(path)),
             factory=factory,
@@ -160,6 +176,7 @@ def main():
         signal.signal(signal.SIGTERM, lambda *_: stopped.set())
         try:
             dashboard.start()
+            use_offline_catalogs(dashboard.host)
             dashboard.host._auth_probe_transport = AuthTransport()
             original_publish = dashboard.host._publish_tools
 

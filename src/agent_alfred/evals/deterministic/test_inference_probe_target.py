@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent_alfred import schema
 from agent_alfred.clock import FakeClock
+from agent_alfred.evals.deterministic._offline_catalogs import use_offline_catalogs
 from agent_alfred.events import CapturingSink, FanOutSink
 from agent_alfred.model import ScriptedModel, ScriptedModelFactory
 from agent_alfred.runtime.config import StoreBackedSnapshotProvider
@@ -51,6 +52,7 @@ def _host(tmp_path: Path, *, environ: dict[str, str] | None = None, factory=None
         model_settings=store,
         secrets=(PRIMARY_KEY, OTHER_KEY),
     )
+    use_offline_catalogs(host)
     return host, store, chosen, conn
 
 

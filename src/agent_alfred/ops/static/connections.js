@@ -174,7 +174,7 @@ export function connectionsPage(root, csrf) {
     // This current configuration fact is independent of operation receipts.
     configurationNotice.textContent = [
       body.integration_application === "not_applied"?"配置未能一致生效，外部能力已暂停；请修复后重新读取 .env。":"",
-      body.endpoint_application_state === 'unknown'?'模型设置持久化不确定；新写入与模型准入暂停，请重启后核对。':body.endpoint_application_state === 'not_applied'?'部分模型端点已保存未应用；请核对各端点说明。':'',
+      body.settings_status === 'settings_write_uncertain'?'模型设置持久化不确定；新写入与模型准入暂停，请重启后核对。':body.endpoint_application_state === 'unknown'?'模型端点应用状态未确认；模型准入暂停，请修复后重新读取 .env 或重启。':body.endpoint_application_state === 'not_applied'?'部分模型端点已保存未应用；请核对各端点说明。':'',
       body.settings_status && body.settings_status!=='ok'?`模型设置状态：${body.settings_status}`:'',
     ].filter(Boolean).join(' ');
     const focusRequest=focus.capture();

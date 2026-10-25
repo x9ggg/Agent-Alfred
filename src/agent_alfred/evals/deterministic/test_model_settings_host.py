@@ -6,11 +6,11 @@ import sqlite3
 import threading
 from pathlib import Path
 
-import httpx2
 import pytest
 
 from agent_alfred import schema
 from agent_alfred.clock import FakeClock
+from agent_alfred.evals.deterministic._offline_catalogs import use_offline_catalogs
 from agent_alfred.events import CapturingSink, FanOutSink
 from agent_alfred.model import ScriptedModel, ScriptedModelFactory
 from agent_alfred.runtime.config import StoreBackedSnapshotProvider
@@ -77,16 +77,7 @@ def _host_with_store(
     # A model MockTransport does not replace the independent catalog path.
     # Keep this shared Host fixture offline in both paths by default; catalog
     # tests explicitly replace either seam with their own controlled response.
-    from agent_alfred.custom_catalog import CheckedCatalogTransport
-
-    class OfflineCatalog:
-        def get(self, url, *, headers, timeout):
-            return {"status": 503, "body": {}}
-
-    host._catalog_transport = OfflineCatalog()
-    host._custom_catalog_transport = CheckedCatalogTransport(
-        mock_transport=httpx2.MockTransport(lambda request: httpx2.Response(503))
-    )
+    use_offline_catalogs(host)
     return host, store, provider
 
 
