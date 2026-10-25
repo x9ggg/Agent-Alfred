@@ -55,6 +55,13 @@ def normalize_base_url(value: object) -> str:
             address = ipaddress.ip_address(host)
         except ValueError:
             hostname = host.encode("idna").decode("ascii").lower()
+            if re.fullmatch(
+                r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*",
+                hostname.rstrip("."),
+            ):
+                # getaddrinfo accepts platform-dependent short/octal/hex IP
+                # spellings. Require an unambiguous canonical IP or DNS name.
+                raise ValueError
             if not all(
                 re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
                 for label in hostname.rstrip(".").split(".")

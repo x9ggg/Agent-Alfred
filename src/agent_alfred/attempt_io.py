@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import socket
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 
@@ -28,7 +29,28 @@ from agent_alfred.resource_rollback import (
 from agent_alfred.runtime.telemetry import AttemptObservationFailed
 
 _current = ContextVar("model_attempt_io", default=None)
+_standalone_budget = ContextVar("bounded_http_io", default=None)
 _install_lock = threading.Lock()
+
+
+def current_io_budget():
+    scope = _current.get()
+    return scope.budget if scope is not None else _standalone_budget.get()
+
+
+@contextmanager
+def bounded_http_io(budget):
+    """An explicit absolute IO budget for non-model HTTP (e.g. a catalog).
+
+    This does not mint a model Attempt or reset the budget on each request.
+    Keep the context through response consumption, including all pages.
+    """
+    budget.check()
+    token = _standalone_budget.set(budget)
+    try:
+        yield
+    finally:
+        _standalone_budget.reset(token)
 
 
 class AttemptScope:
@@ -151,8 +173,13 @@ def propagate_local_failure():
 
 
 class ModelHTTPTransport(httpx2.BaseTransport):
-    def __init__(self, inner, *, network_backend=None):
+    def __init__(
+        self, inner, *, network_backend=None, connector=None, request_policy=None,
+        require_budget=False,
+    ):
         self.inner = inner
+        self._request_policy = request_policy
+        self._require_budget = require_budget
         # The HTTP client outlives SDK exception conversion and owns every
         # connection whose failed construction still needs cleanup.
         self._pending_cleanup = RollbackSlot()
@@ -168,11 +195,23 @@ class ModelHTTPTransport(httpx2.BaseTransport):
             if not isinstance(backend, DeadlineNetworkBackend):
                 self._unbounded_connections = {id(c) for c in pool.connections}
                 pool._network_backend = DeadlineNetworkBackend(
-                    backend, self._pending_cleanup
+                    backend, self._pending_cleanup, connector=connector,
+                    require_budget=require_budget,
                 )
 
     def handle_request(self, request):
         scope = _current.get()
+        budget = current_io_budget()
+        if self._require_budget and budget is None:
+            raise RuntimeError("custom endpoint requires an absolute IO budget")
+        if self._request_policy is not None:
+            self._request_policy(request)
+        if budget is not None:
+            timeouts = dict(request.extensions.get("timeout", {}))
+            for phase in ("connect", "read", "write"):
+                timeouts[phase] = budget.remaining(timeouts.get(phase))
+            timeouts["pool"] = 0.0
+            request.extensions["timeout"] = timeouts
         if scope is not None:
             if scope.budget is not None and self._unbounded_connections:
                 if any(
@@ -230,10 +269,10 @@ class AttemptIOBudget:
 
 
 def _remaining(timeout):
-    scope = _current.get()
-    if scope is None or scope.budget is None:
+    budget = current_io_budget()
+    if budget is None:
         return timeout
-    return scope.budget.remaining(timeout)
+    return budget.remaining(timeout)
 
 
 def deadline_chunks(response):
@@ -375,11 +414,12 @@ class DeadlineNetworkStream(httpcore2.NetworkStream):
 
 
 class DeadlineNetworkBackend(httpcore2.NetworkBackend):
-    def __init__(self, inner, cleanup_owner):
+    def __init__(self, inner, cleanup_owner, *, connector=None, require_budget=False):
         self.inner = inner
         self._cleanup_owner = cleanup_owner
         # Injected public backends retain their own deterministic IO semantics.
-        self._connector = (
+        self._require_budget = require_budget
+        self._connector = connector or (
             BoundedConnector() if type(inner) is httpcore2.SyncBackend else None
         )
 
@@ -393,16 +433,16 @@ class DeadlineNetworkBackend(httpcore2.NetworkBackend):
             raise
 
     def _connect_tcp(self, host, port, timeout=None, **kwargs):
-        scope = _current.get()
-        if (
-            self._connector is not None
-            and scope is not None
-            and scope.budget is not None
-        ):
+        budget = current_io_budget()
+        if self._require_budget and (self._connector is None or budget is None):
+            raise RuntimeError(
+                "custom endpoint requires a checked connector and budget"
+            )
+        if self._connector is not None and budget is not None:
             close_owner = ResumableRollback()
             self._cleanup_owner.begin(close_owner)
             stream = self._connector.connect_tcp(
-                host, port, timeout=timeout, budget=scope.budget,
+                host, port, timeout=timeout, budget=budget,
                 _rollback=close_owner, **kwargs,
             )
             return DeadlineNetworkStream(
@@ -415,6 +455,8 @@ class DeadlineNetworkBackend(httpcore2.NetworkBackend):
         return DeadlineNetworkStream(stream, self._cleanup_owner)
 
     def connect_unix_socket(self, path, timeout=None, **kwargs):
+        if self._require_budget:
+            raise RuntimeError("custom endpoint requires a TCP destination")
         return DeadlineNetworkStream(
             self.inner.connect_unix_socket(path, timeout=_remaining(timeout), **kwargs),
             self._cleanup_owner,

@@ -256,30 +256,6 @@ def test_creation_and_receipt_reads_never_schedule_models_or_catalogs(tmp_path):
             refresh=True,
         )
         assert calls == []
-        from agent_alfred.model import ModelRef
-        from agent_alfred.runtime.model_settings import Assignments, PinRecord
-
-        # Simulate a legacy/manual store containing a custom assignment. Until
-        # E03 installs checked-connect transport, no door may execute it.
-        host.mutate_model_settings(
-            1,
-            lambda snap: replace(
-                snap,
-                pins=snap.pins + (PinRecord(identity, "opaque", "openai"),),
-                assignments=Assignments(primary=ModelRef(identity, "opaque")),
-            ),
-        )
-        host.start()
-        from agent_alfred.endpoint_factory import EndpointClientFactory
-        from agent_alfred.model import EndpointUnconfigured
-
-        factory = EndpointClientFactory(clock=host._clock)
-        with pytest.raises(EndpointUnconfigured):
-            factory.create(host._snapshot_provider.capture())
-        factory.close()
-        assert host.submit(SubmitRequest(message="blocked")).kind == "admission_failed"
-        assert host.submit(aggregation_request()).kind == "admission_failed"
-        assert calls == []
     finally:
         host.close()
 
