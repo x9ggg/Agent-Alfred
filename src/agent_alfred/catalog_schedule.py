@@ -18,26 +18,50 @@ class CatalogScheduler:
         pool,
         transport: CatalogTransport,
         endpoints: Sequence[ModelEndpoint],
+        custom_transport=None,
+        owns_pool=False,
     ):
         self._clock = clock
         self._pool = pool
+        self._owns_pool = owns_pool
         self._transport = transport
+        if custom_transport is None:
+            from agent_alfred.custom_catalog import CheckedCatalogTransport
+
+            custom_transport = CheckedCatalogTransport()
+        self._custom_transport = custom_transport
         self._endpoints = {row.endpoint_id: row for row in endpoints}
         self._lock = threading.Lock()
-        self._inflight: dict[str, threading.Event] = {}
-        self._generation = 0
+        self._inflight: dict[tuple, threading.Event] = {}
 
-    def bump(self) -> None:
-        with self._lock:
-            self._generation += 1
+    def close(self):
+        if not self._custom_transport.close():
+            return False
+        if self._owns_pool:
+            self._pool.close()
+        return True
 
-    def cached_states(self) -> dict[str, CatalogState]:
+    def retry_cleanup(self):
+        return self._custom_transport.retry_cleanup()
+
+    def catalog_epoch(self, endpoint_id):
+        return self._pool.catalog_epoch(endpoint_id)
+
+    def discard_catalog(self, endpoint_id):
+        self._pool.discard_catalog(endpoint_id)
+
+    def cached_states(self, *, endpoints=None) -> dict[str, CatalogState]:
         states: dict[str, CatalogState] = {}
-        for endpoint_id in self._endpoints:
+        rows = self._endpoints.values() if endpoints is None else endpoints
+        for endpoint in rows:
+            endpoint_id = endpoint.endpoint_id
             cached = self._pool.cached_catalog(endpoint_id)
             states[endpoint_id] = (
                 cached
                 if isinstance(cached, CatalogState)
+                and not (
+                    endpoint.origin == "custom" and endpoint.catalog_kind == "disabled"
+                )
                 else CatalogState("unfetched")
             )
         return states
@@ -66,18 +90,28 @@ class CatalogScheduler:
         *,
         api_key: str | None,
         refresh: bool = False,
+        binding=None,
+        epoch: int | None = None,
     ) -> CatalogState:
-        # Creation must never turn the legacy catalog transport into an
-        # unchecked custom-destination request. E03/E04 owns that boundary.
-        if endpoint.origin == "custom":
+        if endpoint.origin == "custom" and (
+            endpoint.catalog_kind == "disabled"
+            or binding is None
+            or not binding.configured
+        ):
             return CatalogState("unfetched")
-        if not (api_key or "").strip():
+        if endpoint.origin != "custom" and not (api_key or "").strip():
             cached = self._pool.cached_catalog(endpoint.endpoint_id)
             return (
                 cached
                 if isinstance(cached, CatalogState)
                 else CatalogState("unfetched")
             )
+        # Host captures this epoch together with the binding under its
+        # configuration lock. Never recapture a newer epoch for an old binding.
+        if epoch is None:
+            epoch = self._pool.catalog_epoch(endpoint.endpoint_id)
+        if epoch != self._pool.catalog_epoch(endpoint.endpoint_id):
+            return CatalogState("unfetched")
         if not refresh:
             cached = self._pool.cached_catalog(endpoint.endpoint_id)
             if isinstance(cached, CatalogState):
@@ -91,12 +125,18 @@ class CatalogScheduler:
         waiter: threading.Event | None = None
         owner = False
         with self._lock:
-            existing = self._inflight.get(endpoint.endpoint_id)
+            key = (
+                endpoint.endpoint_id,
+                epoch,
+                None if binding is None else binding.effective_generation,
+                endpoint.catalog_kind,
+            )
+            existing = self._inflight.get(key)
             if existing is not None:
                 waiter = existing
             else:
                 waiter = threading.Event()
-                self._inflight[endpoint.endpoint_id] = waiter
+                self._inflight[key] = waiter
                 owner = True
         if not owner:
             waiter.wait()
@@ -106,7 +146,6 @@ class CatalogScheduler:
                 if isinstance(cached, CatalogState)
                 else CatalogState("unfetched")
             )
-        epoch = self._pool.catalog_epoch(endpoint.endpoint_id)
         try:
             return list_models(
                 endpoint,
@@ -116,10 +155,12 @@ class CatalogScheduler:
                 pool=self._pool,
                 refresh=refresh,
                 epoch=epoch,
+                binding=binding,
+                custom_transport=self._custom_transport,
             )
         finally:
             with self._lock:
-                current = self._inflight.get(endpoint.endpoint_id)
+                current = self._inflight.get(key)
                 if current is waiter:
-                    self._inflight.pop(endpoint.endpoint_id, None)
+                    self._inflight.pop(key, None)
             waiter.set()

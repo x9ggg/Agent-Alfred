@@ -469,6 +469,7 @@ class RuntimeHost:
         self._integration_application = "applied"
         self._catalog_scheduler_obj = None
         self._catalog_transport = None
+        self._custom_catalog_transport = None
         self._auth_probe_transport = None
         self._recorder = RunRecorder(
             clock=clock,
@@ -884,6 +885,9 @@ class RuntimeHost:
         if not self._mcp.close(deadline):
             return False
         with self._lifecycle:
+            if self._catalog_scheduler_obj is not None:
+                if not self._catalog_scheduler_obj.close():
+                    return False
             invalidate = getattr(self._factory, "invalidate_all", None)
             if callable(invalidate) and not self._transport_close.complete(
                 invalidate, max(0.0, deadline - time.monotonic())
@@ -1153,12 +1157,14 @@ class RuntimeHost:
                     invalidate(endpoint_id)
             pool = getattr(self._factory, "transport_pool", None)
             if pool is not None:
+                if not callable(invalidate):
+                    for endpoint_id in affected:
+                        pool.discard(endpoint_id)
                 for endpoint_id in set(catalog_affected) - affected:
                     pool.discard_catalog(endpoint_id)
-            if (
-                affected or catalog_affected
-            ) and self._catalog_scheduler_obj is not None:
-                self._catalog_scheduler_obj.bump()
+            elif self._catalog_scheduler_obj is not None:
+                for endpoint_id in application_affected:
+                    self._catalog_scheduler_obj.discard_catalog(endpoint_id)
             self._endpoint_application_states.update(
                 dict.fromkeys(application_affected, "applied")
             )
@@ -1201,6 +1207,8 @@ class RuntimeHost:
             )
         if self._credentials is None or not self._credentials.can_reread:
             raise RuntimeError("dotenv_unavailable")
+        if self._catalog_scheduler_obj is not None:
+            self._catalog_scheduler_obj.retry_cleanup()
         from dataclasses import replace
 
         from agent_alfred.connections import merge_credentials
@@ -1261,8 +1269,17 @@ class RuntimeHost:
                 invalidate = getattr(self._factory, "invalidate_all", None)
                 if callable(invalidate):
                     invalidate()
-            if affected and self._catalog_scheduler_obj is not None:
-                self._catalog_scheduler_obj.bump()
+                else:
+                    pool = getattr(self._factory, "transport_pool", None)
+                    if pool is not None:
+                        for endpoint_id in affected:
+                            pool.discard(endpoint_id)
+            if (
+                getattr(self._factory, "transport_pool", None) is None
+                and self._catalog_scheduler_obj is not None
+            ):
+                for endpoint_id in affected:
+                    self._catalog_scheduler_obj.discard_catalog(endpoint_id)
             self._integration_application = "applied"
             self._publish_tools(candidate)
             self._credentials.publish(overlay)
@@ -1327,13 +1344,15 @@ class RuntimeHost:
         )
         bindings = {
             endpoint.endpoint_id: self._endpoint_registry.resolve(
-                endpoint.endpoint_id, env, settings_snapshot=snapshot
+                endpoint.endpoint_id, env, settings_snapshot=snapshot, advance=False
             )
             for endpoint in endpoints
         }
         observations: dict[str, dict] = {}
         catalogs: dict[str, CatalogState] = {}
         pool = getattr(self._factory, "transport_pool", None)
+        if pool is None and self._catalog_scheduler_obj is not None:
+            catalogs = self._catalog_scheduler_obj.cached_states(endpoints=endpoints)
         if pool is not None:
             for endpoint in endpoints:
                 observed = pool.cached_observation(endpoint.endpoint_id)
@@ -1390,65 +1409,64 @@ class RuntimeHost:
 
     def models(self, *, expand: str | None = None, refresh: bool = False) -> dict:
         from agent_alfred.candidates import project_models_page
-        from agent_alfred.catalog import CatalogState
 
-        if self._model_settings is None:
-            return {
-                "status": "settings_invalid",
-                "revision": 0,
-                "assignments": None,
-                "endpoints": [],
-            }
-        snapshot = self._model_settings.snapshot()
-        endpoints = self._endpoint_rows()
-        catalogs: dict[str, CatalogState] = {}
-        keys: dict[str, str | None] = {}
-        if snapshot.status == "ok":
+        # Capture definition, credential and catalog epoch at one publication
+        # point. Network IO never holds the configuration lock. In particular,
+        # an edit between capture and dispatch cannot lend its epoch to old IO.
+        with self._configuration_lock:
+            if self._model_settings is None:
+                return {
+                    "status": "settings_invalid", "revision": 0,
+                    "assignments": None, "endpoints": [],
+                }
+            snapshot = self._model_settings.snapshot()
             scheduler = self._catalog_scheduler()
-            keys = {
-                endpoint.endpoint_id: self._key_for(endpoint.endpoint_id)
-                for endpoint in endpoints
-            }
-            if expand:
-                endpoint = next(
-                    (row for row in endpoints if row.endpoint_id == expand),
-                    None,
-                )
-                if endpoint is not None:
-                    scheduler.ensure(
-                        endpoint, api_key=keys.get(expand), refresh=refresh
-                    )
-                catalogs = scheduler.cached_states()
-            else:
-                catalogs = scheduler.open_assigned(
-                    assigned_endpoint_id=snapshot.assignments.primary.endpoint_id,
-                    keys=keys,
-                )
-        connections = self.connections()
-        observed = {
-            row["endpoint_id"]: row["observation"] for row in connections["endpoints"]
-        }
-        result = project_models_page(
-            snapshot=snapshot,
-            endpoints=endpoints,
-            catalogs=catalogs,
-            observations=observed,
-            keys=keys,
-            endpoint_configurations={
-                row["endpoint_id"]: row for row in connections["endpoints"]
-            },
-            support_overrides=self._support_overrides,
-            endpoint_generations={
-                row.endpoint_id: binding.effective_generation
-                for row in endpoints
-                if (binding := self._endpoint_registry.resolve(
-                    row.endpoint_id, self._credential_env(), settings_snapshot=snapshot,
-                    advance=False,
-                )) is not None
-            },
-        )
-        result["process_instance_id"] = self._process_instance_id
-        return self._redactor.redact_jsonable(result)
+            bindings = self._remember_endpoint_credentials(
+                self._credential_env(), advance=False
+            )
+            selected = expand or snapshot.assignments.primary.endpoint_id
+            binding = bindings.get(selected)
+            epoch = scheduler.catalog_epoch(selected) if binding is not None else None
+            schedule = (
+                snapshot.status == "ok" and binding is not None
+                and not self._model_application_uncertain and not self._closing
+                and self._endpoint_application_states.get(selected, "applied")
+                == "applied"
+            )
+        if schedule:
+            scheduler.ensure(
+                binding.endpoint, api_key=binding.api_key, binding=binding,
+                refresh=refresh if expand else False, epoch=epoch,
+            )
+        # Return a current, coherent projection even if configuration changed
+        # during this read. The pool's epoch fence rejects every old result.
+        with self._configuration_lock:
+            snapshot = self._model_settings.snapshot()
+            endpoints = self._endpoint_rows()
+            bindings = self._remember_endpoint_credentials(
+                self._credential_env(), advance=False
+            )
+            connections = self._connections()
+            keys = {key: item.api_key for key, item in bindings.items()}
+            result = project_models_page(
+                snapshot=snapshot,
+                endpoints=endpoints,
+                catalogs=scheduler.cached_states(endpoints=endpoints),
+                observations={
+                    row["endpoint_id"]: row["observation"]
+                    for row in connections["endpoints"]
+                },
+                keys=keys,
+                endpoint_configurations={
+                    row["endpoint_id"]: row for row in connections["endpoints"]
+                },
+                support_overrides=self._support_overrides,
+                endpoint_generations={
+                    key: item.effective_generation for key, item in bindings.items()
+                },
+            )
+            result["process_instance_id"] = self._process_instance_id
+            return self._redactor.redact_jsonable(result)
 
     def routing_snapshot(self):
         from agent_alfred.tools import capability_identity
@@ -2050,6 +2068,7 @@ class RuntimeHost:
             from agent_alfred.runtime.transport import VersionedTransportPool
 
             pool = getattr(self._factory, "transport_pool", None)
+            owns_pool = pool is None
             if pool is None:
                 pool = VersionedTransportPool(lambda snapshot: snapshot)
                 transport = _NullCatalogTransport()
@@ -2060,6 +2079,8 @@ class RuntimeHost:
                 pool=pool,
                 transport=transport,
                 endpoints=self._endpoint_rows(),
+                custom_transport=self._custom_catalog_transport,
+                owns_pool=owns_pool,
             )
         return self._catalog_scheduler_obj
 

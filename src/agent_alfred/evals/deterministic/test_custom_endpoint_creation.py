@@ -212,6 +212,10 @@ def test_sources_configuration_and_credentials_are_distinct_safe_facts(tmp_path)
 
 
 def test_creation_and_receipt_reads_never_schedule_models_or_catalogs(tmp_path):
+    import httpx2
+
+    from agent_alfred.custom_catalog import CheckedCatalogTransport
+
     calls = []
 
     class Factory(ScriptedModelFactory):
@@ -232,6 +236,14 @@ def test_creation_and_receipt_reads_never_schedule_models_or_catalogs(tmp_path):
         environ={"MY_CREDENTIAL": "custom-credential"},
     )
     host._catalog_transport = Catalog()
+
+    def unexpected_custom(request):
+        calls.append("custom_catalog")
+        raise AssertionError("creation must be pure configuration")
+
+    host._custom_catalog_transport = CheckedCatalogTransport(
+        mock_transport=httpx2.MockTransport(unexpected_custom)
+    )
     api = DashboardApi(facade=host)
     try:
         status, saved = create(api, catalog_kind="openai")
@@ -241,7 +253,6 @@ def test_creation_and_receipt_reads_never_schedule_models_or_catalogs(tmp_path):
             api.endpoint_receipt({"request_id": "create-once"})[1]["status"] == "active"
         )
         host.connections()
-        host.models(expand=identity, refresh=True)
         from agent_alfred.catalog import list_models
 
         endpoint = next(

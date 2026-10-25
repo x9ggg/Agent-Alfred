@@ -79,6 +79,8 @@ class EndpointRequestPolicy:
         self._style = style
         self._base = httpx2.URL(binding.base_url)
         self._path = self._base.path.rstrip("/") + path
+        # Encoded slashes belong to the opaque prefix, not to route joining.
+        self._raw_path = self._base.raw_path.rstrip(b"/") + path.encode("ascii")
         self._method = method
         self._allow_query = allow_query
 
@@ -87,7 +89,7 @@ class EndpointRequestPolicy:
         if (
             (url.scheme, url.host, url.port)
             != (self._base.scheme, self._base.host, self._base.port)
-            or url.path != self._path
+            or url.raw_path.split(b"?", 1)[0] != self._raw_path
             or request.method != self._method
             or (url.query and not self._allow_query)
             or url.username
@@ -123,6 +125,10 @@ class EndpointRequestPolicy:
                     "Content-Length": str(len(request.content)),
                 }
             )
+        elif request.method == "GET":
+            # Catalog bytes are counted before JSON parsing. Require identity
+            # so no decoder can expand a small wire body beyond that bound.
+            headers["Accept-Encoding"] = "identity"
         if self._style == "anthropic":
             headers["anthropic-version"] = "2023-06-01"
         if self._binding.authentication_mode == "environment":
