@@ -1,0 +1,21 @@
+{
+  "result": "PASS",
+  "initial": "overview at 1440x900",
+  "selected": "memory at 320x800",
+  "images": [
+    {
+      "complete": true,
+      "height": 800,
+      "src": "screenshots/reference-memory-320x800.jpg",
+      "width": 320
+    },
+    {
+      "complete": true,
+      "height": 800,
+      "src": "screenshots/memory-320x800.jpg",
+      "width": 320
+    }
+  ],
+  "nextButton": "models at 320x800",
+  "scope": "Controls and image loading; all 68 product/view combinations separately validated by file existence and JPEG dimensions."
+}

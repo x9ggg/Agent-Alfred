@@ -1,0 +1,65 @@
+{
+  "method": "macOS Accessibility > Motion > Reduce Motion, off -> on; actual browser media query verified",
+  "pages": [
+    {
+      "computed_styles_checked": 747,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/overview"
+    },
+    {
+      "computed_styles_checked": 357,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/inbox"
+    },
+    {
+      "computed_styles_checked": 540,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/runs"
+    },
+    {
+      "computed_styles_checked": 981,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/memory?tab=semantic"
+    },
+    {
+      "computed_styles_checked": 1074,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/models"
+    },
+    {
+      "computed_styles_checked": 648,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/connections"
+    },
+    {
+      "computed_styles_checked": 543,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/behaviour"
+    },
+    {
+      "computed_styles_checked": 1347,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/tools"
+    },
+    {
+      "computed_styles_checked": 444,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/ops"
+    },
+    {
+      "computed_styles_checked": 1950,
+      "issues": [],
+      "reduced": true,
+      "url": "http://127.0.0.1:18363/database"
+    }
+  ]
+}

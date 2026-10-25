@@ -1,0 +1,27 @@
+{
+  "head": "325b406b02fd2a5f6b3b09796d59d9ffecd1a2c5",
+  "ci_url": "https://github.com/nineofoursyrup/Agent-Alfred/actions/runs/40154481018",
+  "ci_conclusion": "success",
+  "ci_python": {
+    "passed": 6423,
+    "skipped": 22,
+    "deselected": 1
+  },
+  "ci_browser": {
+    "passed": 545
+  },
+  "reused_ci_reason": "No product source, tests, dependencies, build configuration or CI workflow differs from this exact successful commit. New files are acceptance evidence only. CI environment remains the cited GitHub run; not reported as a new local full run.",
+  "local_browser_focused": {
+    "passed": 10,
+    "command": "ALFRED_BROWSER_TEST_PORT=18400 npm run test:browser -- tests/browser/tools-visual.spec.js tests/browser/accessibility.spec.js tests/browser/shell-controls.spec.js"
+  },
+  "local_static_tests": {
+    "passed": 20,
+    "command": ".venv/bin/python -B -m pytest -q src/agent_alfred/evals/deterministic/test_dashboard_assets.py"
+  },
+  "local_wheel_inventory": {
+    "public_resources": 35,
+    "result": "PASS",
+    "non_resource": ".gitkeep is empty and HTTP 404"
+  }
+}

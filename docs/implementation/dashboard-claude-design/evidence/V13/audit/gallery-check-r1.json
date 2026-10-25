@@ -1,0 +1,161 @@
+{
+  "result": "PASS",
+  "checkedAt": "2026-10-25T06:48:34.129Z",
+  "scope": "Both corrected model form states at all four sizes; image load, natural dimensions, descriptions and previous/next controls.",
+  "cases": [
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 900,
+          "src": "screenshots/reference-tools-1440x900.jpg",
+          "width": 1440
+        },
+        {
+          "complete": true,
+          "height": 900,
+          "src": "screenshots/models-fields-1440x900.jpg",
+          "width": 1440
+        }
+      ],
+      "note": "P2 补证：已钉选 opencode-go / deepseek-v4-flash，真实 Tab 到达显示名输入框。六个字段和五个可用保存按钮已逐项检查；保存线路因无覆盖选择而保持禁用。新离线 fixture 未建立会话。",
+      "page": "models-fields",
+      "size": "1440x900"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/reference-tools-1280x800.jpg",
+          "width": 1280
+        },
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/models-fields-1280x800.jpg",
+          "width": 1280
+        }
+      ],
+      "note": "P2 补证：已钉选 opencode-go / deepseek-v4-flash，真实 Tab 到达显示名输入框。六个字段和五个可用保存按钮已逐项检查；保存线路因无覆盖选择而保持禁用。新离线 fixture 未建立会话。",
+      "page": "models-fields",
+      "size": "1280x800"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 844,
+          "src": "screenshots/reference-tools-390x844.jpg",
+          "width": 390
+        },
+        {
+          "complete": true,
+          "height": 844,
+          "src": "screenshots/models-fields-390x844.jpg",
+          "width": 390
+        }
+      ],
+      "note": "P2 补证：已钉选 opencode-go / deepseek-v4-flash，真实 Tab 到达显示名输入框。六个字段和五个可用保存按钮已逐项检查；保存线路因无覆盖选择而保持禁用。新离线 fixture 未建立会话。",
+      "page": "models-fields",
+      "size": "390x844"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/reference-tools-320x800.jpg",
+          "width": 320
+        },
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/models-fields-320x800.jpg",
+          "width": 320
+        }
+      ],
+      "note": "P2 补证：已钉选 opencode-go / deepseek-v4-flash，真实 Tab 到达显示名输入框。六个字段和五个可用保存按钮已逐项检查；保存线路因无覆盖选择而保持禁用。新离线 fixture 未建立会话。",
+      "page": "models-fields",
+      "size": "320x800"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 900,
+          "src": "screenshots/reference-tools-1440x900.jpg",
+          "width": 1440
+        },
+        {
+          "complete": true,
+          "height": 900,
+          "src": "screenshots/models-fields-save-1440x900.jpg",
+          "width": 1440
+        }
+      ],
+      "note": "同一已钉选表单的下部：经过六个字段与可用保存按钮，Tab 到达保存 output；四尺寸控件完整可见、焦点为 3px，无整页或中央区横向溢出。未改字段、未保存、未触发真实调用。",
+      "page": "models-fields-save",
+      "size": "1440x900"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/reference-tools-1280x800.jpg",
+          "width": 1280
+        },
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/models-fields-save-1280x800.jpg",
+          "width": 1280
+        }
+      ],
+      "note": "同一已钉选表单的下部：经过六个字段与可用保存按钮，Tab 到达保存 output；四尺寸控件完整可见、焦点为 3px，无整页或中央区横向溢出。未改字段、未保存、未触发真实调用。",
+      "page": "models-fields-save",
+      "size": "1280x800"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 844,
+          "src": "screenshots/reference-tools-390x844.jpg",
+          "width": 390
+        },
+        {
+          "complete": true,
+          "height": 844,
+          "src": "screenshots/models-fields-save-390x844.jpg",
+          "width": 390
+        }
+      ],
+      "note": "同一已钉选表单的下部：经过六个字段与可用保存按钮，Tab 到达保存 output；四尺寸控件完整可见、焦点为 3px，无整页或中央区横向溢出。未改字段、未保存、未触发真实调用。",
+      "page": "models-fields-save",
+      "size": "390x844"
+    },
+    {
+      "images": [
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/reference-tools-320x800.jpg",
+          "width": 320
+        },
+        {
+          "complete": true,
+          "height": 800,
+          "src": "screenshots/models-fields-save-320x800.jpg",
+          "width": 320
+        }
+      ],
+      "note": "同一已钉选表单的下部：经过六个字段与可用保存按钮，Tab 到达保存 output；四尺寸控件完整可见、焦点为 3px，无整页或中央区横向溢出。未改字段、未保存、未触发真实调用。",
+      "page": "models-fields-save",
+      "size": "320x800"
+    }
+  ],
+  "previousSelected": "models-fields",
+  "nextSelected": "models-fields-save"
+}

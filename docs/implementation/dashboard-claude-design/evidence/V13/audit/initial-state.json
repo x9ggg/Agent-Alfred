@@ -1,0 +1,28 @@
+{
+  "date": "2026-10-25T14:10:55.023288+08:00",
+  "worktree": "/Users/nineofour/.codex/worktrees/dashboard-v13-acceptance/Agent-Alfred",
+  "branch": "codex/dashboard-v13-acceptance",
+  "head": "325b406b02fd2a5f6b3b09796d59d9ffecd1a2c5",
+  "tree": "935d6e0f2b4d6af5d0b7a09fcd5471d2c9ca41f4",
+  "worktree_initial_status": "clean; detached at exact origin/main, then created codex/dashboard-v13-acceptance",
+  "primary_worktree": {
+    "path": "/Users/nineofour/Agent-Alfred",
+    "head": "6a262ff37cac835777982e75d3a8950d6dbefd3c",
+    "modified": [
+      "docs/dashboard.md"
+    ],
+    "untracked_top_level": [
+      "README.md",
+      "tmp/"
+    ],
+    "untracked_file_count": 402,
+    "staged_diff": "empty",
+    "retained_without_edits": true
+  },
+  "remote_main_verified_with_github_api": "325b406b02fd2a5f6b3b09796d59d9ffecd1a2c5",
+  "reference": {
+    "support.js": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe",
+    "Syrup Dashboard.dc.html": "54807adb38541fa2966e5b0c334b9d0e8d71c60b814245601bc4f35b8ec54b84"
+  },
+  "product_changes": []
+}

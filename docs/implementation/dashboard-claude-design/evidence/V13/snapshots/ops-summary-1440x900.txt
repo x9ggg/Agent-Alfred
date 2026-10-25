@@ -1,0 +1,149 @@
+- banner "导航面板":
+  - link "Alfred 本地助手":
+    - /url: /overview
+    - text: Alfred
+    - generic: 本地助手
+  - paragraph:
+    - generic: 已同步
+  - paragraph: 127.0.0.1:18365
+  - navigation "主导航":
+    - paragraph: 工作区
+    - link "总览":
+      - /url: /overview
+    - link "收件箱":
+      - /url: /inbox
+    - link "运行":
+      - /url: /runs
+    - link "记忆":
+      - /url: /memory
+    - paragraph: Agent 配置
+    - link "模型":
+      - /url: /models
+    - link "连接":
+      - /url: /connections
+    - link "行为":
+      - /url: /behaviour
+    - link "工具":
+      - /url: /tools
+    - paragraph: 诊断
+    - link "用量账本":
+      - /url: /ops
+    - link "数据库":
+      - /url: /database
+  - paragraph: 本地优先 · 共享运行宿主
+- main:
+  - paragraph: OPS
+  - heading "用量账本" [level=1]
+  - paragraph: 按 Run 查看真实模型用量与费用，保留统计范围和核验依据。
+  - generic "壳层状态与操作":
+    - button "打开主对话" [expanded]
+    - region "运行与连接摘要":
+      - paragraph:
+        - generic: 尚未选择会话
+  - form "账目筛选":
+    - heading "待查询条件" [level=2]
+    - generic: 时间范围
+    - combobox "时间范围":
+      - option "近七个自然日"
+      - option "今天"
+      - option "近三十个自然日"
+      - option "自定义半开区间"
+      - option "全部历史" [selected]
+    - generic: IANA 时区
+    - textbox "IANA 时区": UTC
+    - generic: 开始日期（含）
+    - textbox "开始日期（含）"
+    - generic: 自定义期间使用当地日期
+    - generic: 结束日期（不含）
+    - textbox "结束日期（不含）"
+    - generic: 结束日为排他边界
+    - generic: 会话 ID
+    - textbox "会话 ID"
+    - generic: 运行用途
+    - combobox "运行用途":
+      - option "全部用途" [selected]
+      - option "普通聊天"
+      - option "手动聚合"
+      - option "模型推理探针"
+      - option "记忆提炼"
+    - generic: 工具身份
+    - textbox "工具身份":
+      - /placeholder: 来源与能力身份
+    - generic: 包含匹配工具的完整 Run
+    - generic: Run ID
+    - textbox "Run ID":
+      - /placeholder: 精确 Run ID
+    - generic: 使用完整不透明标识
+    - status: 筛选只在点击“刷新账目”时应用。
+    - button "刷新账目"
+  - status: 固定账目快照；后台变化后请显式刷新。
+  - status
+  - region "当前账目快照":
+    - heading "当前账目快照" [level=2]
+    - paragraph: 全部历史 · 时区 UTC · Session 全部 · 用途 全部 · 工具身份 全部 · 精确 Run 全部
+    - paragraph: 计算时刻 2026-10-25T06:03:33Z · 有效至 2026-10-25T06:18:33Z
+    - generic "快照与价格身份"
+  - paragraph: 工具筛选展示包含该工具的完整 Run；模型 USD 与工具服务／单位分列，不能归因给单一工具。
+  - region "账目汇总":
+    - heading "分项汇总" [level=2]
+    - paragraph:
+      - generic: Run
+      - generic: "1"
+    - paragraph: 账目覆盖不足 Run 0
+    - paragraph: 模型 Attempt 4
+    - paragraph:
+      - generic: 精确费用 USD
+      - generic: "1.25"
+    - paragraph: 精确 Attempt 1
+    - paragraph: 精确费用来自端点报告。
+    - paragraph:
+      - generic: 估算费用 USD
+      - generic: "0.00745"
+    - paragraph: 估算 Attempt 1
+    - paragraph: 使用陈旧价格 1 · 涉及阶梯价 1
+    - paragraph:
+      - generic: 费用未知 Attempt
+      - generic: "2"
+    - paragraph: 费用未知
+    - paragraph: 未提供的价格或 Token 不等于零。
+    - paragraph:
+      - generic: 工具请求
+      - generic: "0"
+    - paragraph: 启动未确认 0
+    - paragraph: 已确认启动 0 · 明确未启动 0
+    - paragraph: 估算价格来源：catalog 1
+    - paragraph: 工具计量状态：不计费 0 · 已报告计量 0 · 结果未知，请核验原操作 0 · 历史未记录 0
+    - generic "Token 用量与缺失覆盖"
+    - paragraph: 仅统计持久 Run 与可读账目；无 Run 的旧消息不计入。账目覆盖不证明正式回复已保存，完整记录状态请进入运行过程核对。
+  - region "Run 账目索引":
+    - table "Run 账目索引":
+      - caption: Run 账目索引
+      - rowgroup:
+        - row "Run / Session 用途与状态 归属时间 账目与过程覆盖 操作":
+          - columnheader "Run / Session"
+          - columnheader "用途与状态"
+          - columnheader "归属时间"
+          - columnheader "账目与过程覆盖"
+          - columnheader "操作"
+      - rowgroup:
+        - row "fd90f15462944eda977241b9f7484079 / b8133fcc52e4496a80c3a71791d9f75d 普通聊天 · finished · completed 2026-10-25T06:03:16Z（开始时间） 账目覆盖无已报告缺口 · 未报告过程缺口 查看账目 fd90f15462944eda977241b9f7484079":
+          - cell "fd90f15462944eda977241b9f7484079 / b8133fcc52e4496a80c3a71791d9f75d"
+          - cell "普通聊天 · finished · completed"
+          - cell "2026-10-25T06:03:16Z（开始时间）"
+          - cell "账目覆盖无已报告缺口 · 未报告过程缺口"
+          - cell "查看账目 fd90f15462944eda977241b9f7484079":
+            - button "查看账目 fd90f15462944eda977241b9f7484079"
+- region "MainBar":
+  - heading "主对话" [level=2]
+  - generic: 已同步
+  - button "收起主对话"
+  - generic: 尚未选择会话
+  - button "新建会话"
+  - region "主对话"
+  - generic: 消息
+  - textbox "消息" [disabled]:
+    - /placeholder: 写下消息；/skills 指定流程…
+  - button "发送" [disabled]
+  - paragraph: 请显式新建或继续会话。
+- status: 就绪
+- alert

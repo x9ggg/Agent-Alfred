@@ -1,0 +1,116 @@
+- banner "导航面板":
+  - link "Alfred 本地助手":
+    - /url: /overview
+    - text: Alfred
+    - generic: 本地助手
+  - paragraph:
+    - generic: 已同步
+  - paragraph: 127.0.0.1:18363
+  - navigation "主导航":
+    - paragraph: 工作区
+    - link "总览":
+      - /url: /overview
+    - link "收件箱":
+      - /url: /inbox
+    - link "运行":
+      - /url: /runs
+    - link "记忆":
+      - /url: /memory
+    - paragraph: Agent 配置
+    - link "模型":
+      - /url: /models
+    - link "连接":
+      - /url: /connections
+    - link "行为":
+      - /url: /behaviour
+    - link "工具":
+      - /url: /tools
+    - paragraph: 诊断
+    - link "用量账本":
+      - /url: /ops
+    - link "数据库":
+      - /url: /database
+  - paragraph: 本地优先 · 共享运行宿主
+- main:
+  - paragraph: BEHAVIOUR
+  - heading "行为" [active] [level=1]
+  - paragraph: 查看与配置消息分流，区分流程拓扑、路由决策与执行事实。
+  - generic "壳层状态与操作":
+    - button "打开主对话" [expanded]
+    - region "运行与连接摘要":
+      - paragraph:
+        - generic: 已同步
+  - region "消息分流":
+    - heading "消息分流" [level=2]
+    - paragraph: 持续设置 · CLI/Web 共享。默认关闭；保存后下一 Run 生效。回复进入当前会话，静默时只记用户消息，不生成助手消息或长期记忆。
+    - region "流程拓扑":
+      - button "查看流程"
+      - status: 服务已连接；结构仅在手动读取时更新。
+      - status: 尚未读取；展开后读取。
+    - heading "分流设置" [level=3]
+    - paragraph: 已保存的分流设置：关闭 · revision 0。能查看结构不代表已经启用或可以成功执行。
+    - paragraph: 启用后识别纯问候、致谢及明确无需回复的消息；实际任务仍进入完整回答。
+    - checkbox "启用消息分流"
+    - text: 启用消息分流
+    - paragraph: 当前选择：关闭 · 编辑基线 revision 0。
+    - button "保存设置"
+    - button "刷新设置"
+    - status: 当前值已核对；设置在下一 Run 生效。
+    - generic "路由统计":
+      - generic: 路由统计
+      - status: 未读取；展开后读取统计。
+    - option "24小时"
+    - option "7天" [selected]
+    - option "30天"
+    - option "全部"
+  - region "手动聚合":
+    - heading "手动聚合" [level=2]
+    - paragraph: 单次动作 · 显式生成时固定目标会话与所选来源，草稿进入目标会话。草稿不自动进入工作窗口、后续聚合或提炼；再次生成会创建新运行。
+    - text: 目标会话
+    - combobox "目标会话":
+      - option "请选择目标会话"
+      - option "V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。" [selected]
+      - option "升级前消息 01"
+    - text: 聚合目标
+    - textbox "聚合目标"
+    - text: 聚合关键词
+    - textbox "聚合关键词"
+    - group "本次资料来源":
+      - generic: 本次资料来源
+      - checkbox "语义记忆" [checked]
+      - text: 语义记忆
+      - checkbox "情景记忆" [checked]
+      - text: 情景记忆
+      - checkbox "会话窗口" [checked]
+      - text: 会话窗口
+    - paragraph: 未选择的来源不会读取；全不选来源仍可提交，将记录无动作。关键词仅用于所选记忆来源。
+    - button "生成聚合草稿"
+    - button "刷新会话"
+    - paragraph: 表单没有新增的未提交修改。
+    - status: 本次读取 2 个会话。刷新列表不会改变已提交目标。
+    - status: 尚未提交聚合请求。
+    - region "流程拓扑":
+      - button "查看流程"
+      - status: 服务已连接；结构仅在手动读取时更新。
+      - status: 尚未读取；展开后读取。
+- region "MainBar":
+  - heading "主对话" [level=2]
+  - generic: 已同步
+  - button "收起主对话"
+  - generic: 会话
+  - button "新建会话"
+  - region "主对话":
+    - article:
+      - paragraph: V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。
+      - paragraph: 离线模型回复
+      - paragraph: Skill 已降级：部分流程未使用或选择器不可用；请查看运行详情中的本次输入。
+      - generic: 已保存
+      - link "查看运行":
+        - /url: /runs/2b8e02e9696747fc88ad6c1e1a3ce6d1
+  - generic: 消息
+  - textbox "消息":
+    - /placeholder: 写下消息；/skills 指定流程…
+  - button "发送" [disabled]
+  - paragraph: Enter 发送 · Shift+Enter 换行
+- status
+- alert
