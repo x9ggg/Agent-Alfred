@@ -77,6 +77,14 @@ class EndpointRegistry:
     def bind_redactor(self, redactor) -> None:
         self._redactor = redactor
 
+    def checkpoint(self):
+        with self._lock:
+            return dict(self._generations)
+
+    def restore(self, checkpoint) -> None:
+        with self._lock:
+            self._generations = dict(checkpoint)
+
     def retire(self, endpoint_id: str) -> None:
         """Drop one deleted identity's private cache; Redactor keeps old secrets."""
         with self._lock:
@@ -101,6 +109,7 @@ class EndpointRegistry:
         environ: Mapping[str, str],
         *,
         settings_snapshot=None,
+        advance: bool = True,
     ) -> EndpointBinding | None:
         endpoint = next(
             (
@@ -157,7 +166,8 @@ class EndpointRegistry:
             previous, generation = self._generations.get(endpoint_id, (None, 0))
             if fingerprint != previous:
                 generation += 1
-                self._generations[endpoint_id] = (fingerprint, generation)
+                if advance:
+                    self._generations[endpoint_id] = (fingerprint, generation)
         return EndpointBinding(
             endpoint=endpoint,
             origin=endpoint.origin,

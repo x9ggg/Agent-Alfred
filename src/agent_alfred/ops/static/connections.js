@@ -2,6 +2,7 @@ import {node} from "./dom.js";
 import {dashboard} from "./app.js";
 import {settingsFocus} from "./settings-focus.js";
 import {endpointCreation} from "./endpoint-create.js";
+import {endpointEditing} from "./endpoint-edit.js";
 import {endpointDeletion} from "./endpoint-delete.js";
 /** @typedef {Record<string, any>} Wire */
 const STATE_LABEL = /** @type {Record<string,string>} */ ({
@@ -48,6 +49,11 @@ export function connectionsPage(root, csrf) {
   reread.addEventListener("click", () => void postReread());
   toolbar.append(reread);root.append(toolbar);
   const creator=endpointCreation(root,{
+    csrf,readConnections:refresh,
+    onConnections:body=>{if(render(body))++readSequence;},
+    onChanged:()=>{channel.postMessage('changed');void refresh();},
+  });
+  const editor=endpointEditing(root,{
     csrf,readConnections:refresh,
     onConnections:body=>{if(render(body))++readSequence;},
     onChanged:()=>{channel.postMessage('changed');void refresh();},
@@ -148,6 +154,7 @@ export function connectionsPage(root, csrf) {
       notice.textContent = "";
       configurationNotice.textContent = "";
       creator.sync(null,connected,value);
+      editor.sync(null,connected,value);
       deleter.sync(null,connected,value);
     }
 
@@ -161,6 +168,7 @@ export function connectionsPage(root, csrf) {
     if (incoming < revision) return false;
     revision = incoming; current=body;
     creator.sync(body,connected,instance);
+    editor.sync(body,connected,instance);
     deleter.sync(body,connected,instance);
     reread.disabled=!connected || pendingReread;
     // This current configuration fact is independent of operation receipts.
@@ -199,6 +207,10 @@ export function connectionsPage(root, csrf) {
       card.append(heading,node('p',endpoint.origin==='custom'?'自定义端点':'内置端点 · 只读'),catalog,node("p",key),node("p",endpoint.auth_probe.available?"凭据探针可用":"无免费认证探针"));
       if(endpoint.configuration_issue)card.append(node('p',`配置原因：${endpoint.configuration_issue}`));
       if(endpoint.application_state && endpoint.application_state!=='applied')card.append(node('p',`已保存，应用状态：${endpoint.application_state}`));
+      if(endpoint.origin==='custom'){
+        const edit=node('button','编辑端点');edit.dataset.focusKey='endpoint-edit:'+endpoint.endpoint_id;edit.disabled=!connected || body.settings_status!=='ok';
+        edit.onclick=()=>editor.open(endpoint,body);card.append(edit);
+      }
       if(endpoint.auth_probe.available && endpoint.key.configured) {
         const button=node("button","验证凭据");button.dataset.probeEndpoint=endpoint.endpoint_id;button.dataset.focusKey="probe:"+endpoint.endpoint_id;button.disabled=!connected || pending.has(endpoint.endpoint_id);
         button.className="sy-button-accent";
@@ -348,15 +360,19 @@ export function connectionsPage(root, csrf) {
       notice.textContent=hadPending?"连接中断，原操作结果未确认；请核对，不会自动重送。":"连接中断；当前连接状态仅为旧观察，维护操作暂停。";
     }
     creator.sync(current,connected,instance);
+    editor.sync(current,connected,instance);
     deleter.sync(current,connected,instance);
     if(changed && current)render(current);
     if(changed && connected)void refresh();
   });
   return {refresh, sync, getLeaveState:()=>{
-    const create=creator.leaveState(),remove=deleter.leaveState();
-    return {dirty:create.dirty || remove.dirty,pending:create.pending || remove.pending,summary:create.dirty || create.pending?create.summary:remove.summary};
+    const states=[creator.leaveState(),editor.leaveState(),deleter.leaveState()];
+    return {
+      dirty:states.some(state=>state.dirty),pending:states.some(state=>state.pending),
+      summary:states.find(state=>state.dirty || state.pending)?.summary || states[0].summary,
+    };
   },close() {
-    alive=false;generation++;reads.abort();stop();focus.close();creator.close();deleter.close();
+    alive=false;generation++;reads.abort();stop();focus.close();creator.close();editor.close();deleter.close();
     ++sequence; channel.close();
     window.removeEventListener("focus", focused);
   }};

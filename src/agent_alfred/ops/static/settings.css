@@ -49,7 +49,7 @@
 .settings-page .setting-endpoint-field {display:grid;gap:var(--settings-half-gap);min-width:0;font:500 var(--font-size-row)/1.45 var(--font-mono);color:var(--secondary)}
 .settings-page .setting-endpoint-field[hidden] {display:none}
 .settings-page .setting-endpoint-field input,.settings-page .setting-endpoint-field select {width:100%;min-width:0}
-.settings-page .endpoint-create [role=status] {font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--attention)}
+.settings-page :is(.endpoint-create,.endpoint-edit) [role=status] {font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--attention)}
 .settings-page .endpoint-delete[hidden] {display:none}
 .settings-page .endpoint-delete .sy-panel-body {display:grid;gap:var(--gap-small);min-width:0}
 .settings-page .endpoint-delete [role=status] {font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--attention)}

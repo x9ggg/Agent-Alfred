@@ -61,6 +61,27 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await page.goto(server.origin + `/runs/${run_id}`);
     await expect(page.locator('.run-endpoint-bindings')).toContainText('离线公共路径端点 · 自定义');
     await expect(page.locator('.run-endpoint-bindings')).toContainText('实际调用以 Attempt 为准');
+    await page.goto(server.origin + '/connections');
+    await page.locator(`[data-endpoint="${endpoint_id}"]`).getByRole('button', {name:'编辑端点', exact:true}).click();
+    const edit=page.getByRole('region', {name:'编辑自定义端点', exact:true});
+    await edit.getByRole('textbox', {name:'端点显示名', exact:true}).fill('编辑后的离线端点');
+    await edit.getByRole('textbox', {name:'Base URL', exact:true}).fill('https://second-offline.example/new/v2');
+    await edit.getByRole('button', {name:'保存端点修改', exact:true}).click();
+    await expect(edit.getByRole('status')).toContainText('已确认保存');
+    await page.getByRole('button', {name:'新建会话', exact:true}).click();
+    const input=page.getByRole('textbox', {name:'消息'});
+    if(!await input.isVisible())await page.locator('#shell-toolbar [data-open-panel="mainbar"]').click();
+    await input.fill('/skills off\n编辑后的离线路径');
+    const next=page.waitForResponse(response => new URL(response.url()).pathname === '/api/runs' && response.status() === 202);
+    await page.getByRole('button', {name:'发送', exact:true}).click();
+    const nextRun=await (await next).json();
+    await expect(page.getByRole('region', {name:'主对话'})).toContainText('已保存');
+    const newEvidence=await (await page.request.get(server.origin + `/api/run-evidence?run_id=${nextRun.run_id}`)).json();
+    expect(newEvidence.endpoint_bindings.primary).toMatchObject({endpoint_id,display_name:'编辑后的离线端点',base_url:'https://second-offline.example/new/v2',endpoint_revision:2});
+    expect(newEvidence.endpoint_bindings.primary.effective_generation).not.toBe(evidence.endpoint_bindings.primary.effective_generation);
+    const oldEvidence=await (await page.request.get(server.origin + `/api/run-evidence?run_id=${run_id}`)).json();
+    expect(oldEvidence.endpoint_bindings).toEqual(evidence.endpoint_bindings);
+    await page.goto(server.origin + `/runs/${run_id}`);
     await server.restart();
     await page.reload();
     await expect(page.locator('.run-endpoint-bindings')).toContainText('https://offline.example/prefix/v1');
@@ -75,7 +96,7 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await endpoint.getByRole('button',{name:'删除端点',exact:true}).click();
     const deletion=page.getByRole('region',{name:'删除自定义端点',exact:true});
     await deletion.getByRole('button',{name:'核对删除影响',exact:true}).click();
-    await expect(deletion).toContainText('离线公共路径端点 · '+endpoint_id);
+    await expect(deletion).toContainText('编辑后的离线端点 · '+endpoint_id);
     await expect(deletion).toContainText('manual-runtime · 已钉选 · 主模型、辅助小模型');
     await expect(deletion.getByRole('button',{name:'确认删除端点',exact:true})).toBeDisabled();
     for(const [width,height] of [[1440,900],[1280,800],[390,844],[320,800]]) {
@@ -118,7 +139,7 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await expect(page.locator('.run-endpoint-bindings')).toContainText('离线公共路径端点 · 自定义');
     await expect(page.locator('.run-endpoint-bindings')).toContainText('https://offline.example/prefix/v1');
     const tombstone=await (await page.request.get(server.origin+'/api/connections/endpoints?'+new URLSearchParams({endpoint_id}))).json();
-    expect(tombstone).toMatchObject({status:'deleted',endpoint_id,endpoint_revision:1});
+    expect(tombstone).toMatchObject({status:'deleted',endpoint_id,endpoint_revision:2});
   } finally {
     await server.close();
   }

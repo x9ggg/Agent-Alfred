@@ -437,9 +437,13 @@ def test_delete_evicts_only_its_clients_and_epochs_and_keeps_failed_cleanup_reac
         assert env_file.read_bytes() == original
         assert host._redactor.redact_text("synthetic-shared-secret") == "***"
         ca.fail = False
-        pool.discard(first)
+        assert api.reread_env()[0] == 200
         assert ca.closes == 2  # The surviving pool still owns the failed close.
         assert cb.closes == 0
+        assert (
+            api.endpoint_receipt({"endpoint_id": first})[1]["application_state"]
+            == "applied"
+        )
     finally:
         pool.close()
         host.close()

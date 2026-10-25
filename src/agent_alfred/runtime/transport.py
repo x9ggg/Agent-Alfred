@@ -107,6 +107,12 @@ class VersionedTransportPool:
         with self._lock:
             self._observation[endpoint_id] = value
 
+    def discard_catalog(self, endpoint_id: str) -> None:
+        """Retire a directory declaration without changing connection evidence."""
+        with self._lock:
+            self._bump_catalog_epoch(endpoint_id)
+            self._catalog.pop(endpoint_id, None)
+
     def discard(self, endpoint_id: str) -> None:
         with self._lock:
             self._retire(endpoint_id)

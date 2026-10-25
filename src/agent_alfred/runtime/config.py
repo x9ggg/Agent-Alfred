@@ -280,6 +280,11 @@ class StoreBackedSnapshotProvider(_EndpointProvider):
         self._version = 0
         self._last_fingerprint: object = object()
         self._endpoint_registry = EndpointRegistry()
+        self._advance_endpoint_generations = True
+
+    def bind_configuration_owner(self) -> None:
+        """Host publication owns generations; a late capture is read-only."""
+        self._advance_endpoint_generations = False
 
     def capture(
         self,
@@ -310,12 +315,14 @@ class StoreBackedSnapshotProvider(_EndpointProvider):
             invoked = _assignment_for(target, snapshot, endpoints)
         environment = os.environ if self._environ is None else self._environ
         primary_binding = self._endpoint_registry.resolve(
-            invoked.endpoint_id, environment, settings_snapshot=snapshot
+            invoked.endpoint_id, environment, settings_snapshot=snapshot,
+            advance=self._advance_endpoint_generations,
         )
         gate_binding = (
             primary_binding if retrieval_gate is None
             else self._endpoint_registry.resolve(
-                retrieval_gate.endpoint_id, environment, settings_snapshot=snapshot
+                retrieval_gate.endpoint_id, environment, settings_snapshot=snapshot,
+                advance=self._advance_endpoint_generations,
             )
         )
         key = None if primary_binding is None else primary_binding.api_key
