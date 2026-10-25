@@ -18,7 +18,7 @@
 | --- | --- |
 | 统一解析、冻结主／辅助配置、捕获与准入、accepted 原子来源、旧 Run unknown | `test_endpoint_bindings.py`、`test_schema_v20.py`、`endpoint-bindings.spec.js` |
 | schema 1→2、原子保存、双冲突、写盘不确定 fence、幂等创建和秘密保护 | `test_custom_endpoint_creation.py`、既有 ModelSettingsStore 测试、`endpoint-create.spec.js` |
-| 两协议、none／环境认证、手动钉选、实际 SDK 与受控 socket／TLS 边界 | `test_custom_endpoint_models.py`、`test_custom_endpoint_transport.py`、`manual-model.spec.js` |
+| 两协议、none／环境认证、手动钉选、实际 SDK 与受控 socket／TLS 边界 | `test_custom_endpoint_models.py`、`test_custom_endpoint_transport.py`、`manual-models.spec.js` |
 | 编辑／环境重读、受影响准入隔离、代次与支持覆盖、saved/not_applied 恢复 | `test_custom_endpoint_update.py`、`endpoint-edit.spec.js` |
 | 标准目录、完整分页、截止／大小限制、地址认证、失败保留、在途 edit/disable/reread/delete、同名重建、双清理 owner 恢复 | `test_custom_catalog.py`、`custom-catalog-runtime.spec.js` |
 | 原子引用阻挡、墓碑／回执、同名重建、固定账目和历史保全 | `test_custom_endpoint_deletion.py`、`endpoint-delete.spec.js` |
