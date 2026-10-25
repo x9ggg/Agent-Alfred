@@ -20,14 +20,14 @@ export function settingsFocus(root) {
     /** @param {Focus|null} request @param {HTMLElement|null} [fallback] */
     restore(request, fallback=null) {
       if(!request || request!==pending || !root.isConnected || document.activeElement!==document.body)return;
-      let target=[...root.querySelectorAll('[data-focus-key]')].find(element=>element instanceof HTMLElement && element.dataset.focusKey===request.key);
-      if(!(target instanceof HTMLElement) || root.closest('[inert]') || !target.getClientRects().length){pending=null;return;}
+      const captured=[...root.querySelectorAll('[data-focus-key]')].find(element=>element instanceof HTMLElement && element.dataset.focusKey===request.key);
+      if(!(captured instanceof HTMLElement) || root.closest('[inert]') || !captured.getClientRects().length){pending=null;return;}
       // Native disabled buttons cannot receive focus. Keep this exact identity
       // only while there has been no new keyboard, pointer or focus intent.
-      if(target.matches(':disabled')) {
-        if(!fallback || !root.contains(fallback) || !fallback.getClientRects().length)return;
-        target=fallback;
-      }
+      // A permanently disabled submitted action may hand its still-owned
+      // focus to the completed result instead of waiting for another submit.
+      const target=captured.matches(':disabled')?fallback:captured;
+      if(!target || !root.contains(target) || !target.getClientRects().length)return;
       pending=null;restoring=true;
       try {
         target.focus({preventScroll:true});
