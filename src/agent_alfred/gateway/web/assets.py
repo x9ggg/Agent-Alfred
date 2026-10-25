@@ -21,6 +21,7 @@ ASSETS = {
     "/assets/model-pin.js": ("model-pin.js", "text/javascript"),
     "/assets/connections.js": ("connections.js", "text/javascript"),
     "/assets/endpoint-create.js": ("endpoint-create.js", "text/javascript"),
+    "/assets/endpoint-edit.js": ("endpoint-edit.js", "text/javascript"),
     "/assets/settings.css": ("settings.css", "text/css"),
     "/assets/overview.js": ("overview.js", "text/javascript"),
     "/assets/overview.css": ("overview.css", "text/css"),
