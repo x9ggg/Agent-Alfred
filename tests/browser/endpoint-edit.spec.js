@@ -33,6 +33,7 @@ test('editing submits the full active branches and preserves identity and keyboa
     await page.keyboard.press('Enter');
     expect((await request).postDataJSON()).toEqual({op:'update',endpoint_id,expected_revision:1,definition:{display_name:'编辑后的端点',base_url_source:{mode:'environment',variable:'NEW_ADDRESS'},authentication:{mode:'none'},catalog_kind:'disabled'}});
     await expect(form.getByRole('status')).toContainText('已确认保存');
+    await expect(form.getByRole('status')).toBeFocused();
     await expect(row).toContainText('编辑后的端点');
     await expect(row).toContainText('定义版本：2');
     await expect(row).toContainText('base_url_missing');
@@ -126,6 +127,7 @@ test('late success preserves newer draft, and leave protection retains keyboard 
     await name.fill('迟到期间的新编辑');release();
     await expect(form.getByRole('status')).toContainText('还有新编辑');
     await expect(name).toHaveValue('迟到期间的新编辑');
+    await expect(name).toBeFocused();
     await name.focus();await page.keyboard.press('Tab');
     await expect(form.getByRole('combobox',{name:'Base URL 来源',exact:true})).toBeFocused();
     const link=page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'模型',exact:true});

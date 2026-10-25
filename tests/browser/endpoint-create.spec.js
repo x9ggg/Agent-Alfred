@@ -28,6 +28,7 @@ test('create form saves only active branches and a restart retains stable identi
     const saved=await (await response).json();
     const row=page.locator(`[data-endpoint="${saved.endpoint_id}"]`);
     await expect(form.getByRole('status')).toContainText('已确认保存');
+    await expect(form.getByRole('status')).toBeFocused();
     await expect(row).toContainText('自定义端点');
     await expect(row).toContainText('无需密钥');
     await expect(row).toContainText('目录：未启用');
@@ -176,6 +177,7 @@ test('a late creation receipt keeps new edits and the leave guard returns keyboa
     release();
     await expect(form.getByRole('status')).toContainText('还有新编辑');
     await expect(name).toHaveValue('迟到响应之后的新草稿');
+    await expect(name).toBeFocused();
     await name.focus();await page.keyboard.press('Tab');
     await expect(form.getByRole('combobox',{name:'Base URL 来源',exact:true})).toBeFocused();
     await page.getByRole('button',{name:'打开导航',exact:true}).first().click();

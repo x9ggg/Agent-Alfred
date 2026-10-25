@@ -1,4 +1,5 @@
 import {node} from './dom.js';
+import {settingsFocus} from './settings-focus.js';
 
 /** @typedef {Record<string, any>} Wire */
 const EMPTY={endpoint_id:'',model_id:'',wire_style_override:''};
@@ -33,6 +34,7 @@ export function manualModelPin(root,options) {
   /** @type {number|null} */let compared=null;
   let externalInstance='',uncertainInstance='';
   const panel=node('section');panel.className='settings-group sy-panel';panel.setAttribute('aria-label','手动添加模型');
+  const focus=settingsFocus(panel);
   const header=node('header'),heading=node('h2','手动添加模型');header.className='sy-panel-header';heading.className='sy-panel-eyebrow';
   const description=node('p','填写模型 ID，明确选择协议；一次保存并钉选，之后分别指派。');description.className='sy-panel-description';
   header.append(heading,description);
@@ -59,7 +61,7 @@ export function manualModelPin(root,options) {
   }
   const endpointFact=node('p');endpointFact.className='setting-help';
   const help=node('p','协议选择记为 user_declared（用户声明），它本身不会把 unknown 变为 supported：未验证，按你选择的形状尝试。连接观测与支持状态分别表达；目录未启用也能手动添加。');help.className='setting-help';
-  const feedback=node('p');feedback.setAttribute('role','status');
+  const feedback=node('p');feedback.setAttribute('role','status');feedback.tabIndex=-1;
   const savedFact=node('p');savedFact.className='settings-metadata';
   const baseFact=node('p');baseFact.className='setting-help';
   const actions=node('div');actions.className='settings-actions';
@@ -113,6 +115,7 @@ export function manualModelPin(root,options) {
   async function submit() {
     if(save.disabled || !alive || !options.csrf() || !current)return;
     const frozen={...values},epoch=generation,attempt=++operation;
+    const focusRequest=document.activeElement===save?focus.capture():null;
     submitted=frozen;compared=null;pending=true;status='pending';message='正在保存模型 ID 与协议；后续编辑不会改写本次请求。';update();
     try {
       const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json','x-agent-alfred-csrf':options.csrf()},body:JSON.stringify({op:'pin',expected_revision:revision,...frozen})});
@@ -138,7 +141,7 @@ export function manualModelPin(root,options) {
     } catch {
       if(alive && epoch===generation && attempt===operation){status='unknown';message='钉选保存结果未确认；先核对当前值，不会自动重送。';}
     } finally {
-      if(alive && epoch===generation && attempt===operation){pending=false;update();}
+      if(alive && epoch===generation && attempt===operation){pending=false;update();focus.restore(focusRequest,feedback);}
     }
   }
   async function compareCurrent() {
@@ -174,6 +177,6 @@ export function manualModelPin(root,options) {
     },
     readStarted(){compared=null;update();},
     leaveState:()=>({dirty:dirty(),pending,summary:'模型有未提交输入；已提交的钉选不因离开而撤销，原请求不会自动重送。'}),
-    close(){alive=false;generation++;operation++;},
+    close(){alive=false;focus.close();generation++;operation++;},
   };
 }

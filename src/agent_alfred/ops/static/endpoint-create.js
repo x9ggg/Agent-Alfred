@@ -1,4 +1,5 @@
 import {node} from './dom.js';
+import {settingsFocus} from './settings-focus.js';
 
 /** @typedef {Record<string, any>} Wire */
 const STORAGE = 'alfred.endpoint-create.v1';
@@ -37,6 +38,7 @@ export function endpointCreation(root, options) {
     }
   } catch {storageFailed=true;}
   const panel=node('section');panel.className='settings-group sy-panel endpoint-create';panel.setAttribute('aria-label','新建自定义端点');
+  const focus=settingsFocus(panel);
   const header=node('header'),heading=node('h2','新建自定义端点');header.className='sy-panel-header';heading.className='sy-panel-eyebrow';
   header.append(heading,node('p','密钥由环境提供，保存配置不会测试连接。'));
   const form=node('form');form.className='settings-endpoint-form sy-panel-body';
@@ -62,7 +64,7 @@ export function endpointCreation(root, options) {
   const credential=field('key_variable','密钥环境变量');
   field('catalog_kind','目录类型',[['disabled','不启用目录'],['openai','OpenAI 标准目录'],['anthropic','Anthropic 标准目录']]);
   const help=node('p','环境变量只填写变量名，例如 MY_BASE_URL、MY_API_KEY；不要填写密钥正文。');help.className='setting-help';
-  const fact=node('p');fact.setAttribute('role','status');
+  const fact=node('p');fact.setAttribute('role','status');fact.tabIndex=-1;
   const operationFact=node('p');operationFact.className='settings-metadata';
   const actions=node('div');actions.className='settings-actions';
   const save=node('button','保存新端点');save.type='submit';save.className='sy-button-accent';save.dataset.focusKey='endpoint-create:save';
@@ -118,6 +120,7 @@ export function endpointCreation(root, options) {
     if(!frozen)return;
     if(compared){frozen.expected_revision=current.settings_revision;compared=false;}
     const submitted=frozen, epoch=generation, attempt=++operation;
+    const focusRequest=document.activeElement===save || document.activeElement===retry?focus.capture():null;
     pending=true;status='pending';message='正在保存冻结定义…';persist();update();
     try {
       const response=await fetch('/api/connections/endpoints',{method:'POST',headers:{'Content-Type':'application/json','x-agent-alfred-csrf':options.csrf()},body:JSON.stringify({op:'create',expected_revision:submitted.expected_revision,request_id:submitted.request_id,definition:submitted.definition})});
@@ -139,7 +142,7 @@ export function endpointCreation(root, options) {
     } catch {
       if(alive && epoch===generation && attempt===operation && submitted===frozen){status='unknown';message='创建响应丢失，保存结果未确认；正在读取持久回执，不会自动重送。';}
     } finally {
-      if(alive && epoch===generation && attempt===operation){pending=false;persist();update();if(status==='unknown')void reconcile();}
+      if(alive && epoch===generation && attempt===operation){pending=false;persist();update();focus.restore(focusRequest,fact);if(status==='unknown')void reconcile();}
     }
   }
   async function reconcile() {
@@ -191,6 +194,6 @@ export function endpointCreation(root, options) {
       if(connected && current && frozen && ['unknown','uncertain'].includes(status) && !autoChecked){autoChecked=true;void reconcile();}
     },
     leaveState:()=>({dirty:dirty(),pending,summary:'自定义端点有未提交输入；离开仅放弃新编辑，已提交创建仍可能完成，原请求身份将保留供核对。'}),
-    close(){alive=false;generation++;operation++;read++;if(frozen && ['pending','unknown','uncertain','conflict'].includes(status)){if(status==='pending')status='unknown';values={...frozen.values};persist();}else {try{sessionStorage.removeItem(STORAGE);}catch{/* In-memory drafts still survive while mounted. */}}},
+    close(){alive=false;focus.close();generation++;operation++;read++;if(frozen && ['pending','unknown','uncertain','conflict'].includes(status)){if(status==='pending')status='unknown';values={...frozen.values};persist();}else {try{sessionStorage.removeItem(STORAGE);}catch{/* In-memory drafts still survive while mounted. */}}},
   };
 }

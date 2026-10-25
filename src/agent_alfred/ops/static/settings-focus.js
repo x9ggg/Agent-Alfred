@@ -17,14 +17,17 @@ export function settingsFocus(root) {
       } else if(active!==document.body)pending=null;
       return pending;
     },
-    /** @param {Focus|null} request */
-    restore(request) {
+    /** @param {Focus|null} request @param {HTMLElement|null} [fallback] */
+    restore(request, fallback=null) {
       if(!request || request!==pending || !root.isConnected || document.activeElement!==document.body)return;
-      const target=[...root.querySelectorAll('[data-focus-key]')].find(element=>element instanceof HTMLElement && element.dataset.focusKey===request.key);
+      let target=[...root.querySelectorAll('[data-focus-key]')].find(element=>element instanceof HTMLElement && element.dataset.focusKey===request.key);
       if(!(target instanceof HTMLElement) || root.closest('[inert]') || !target.getClientRects().length){pending=null;return;}
       // Native disabled buttons cannot receive focus. Keep this exact identity
       // only while there has been no new keyboard, pointer or focus intent.
-      if(target.matches(':disabled'))return;
+      if(target.matches(':disabled')) {
+        if(!fallback || !root.contains(fallback) || !fallback.getClientRects().length)return;
+        target=fallback;
+      }
       pending=null;restoring=true;
       try {
         target.focus({preventScroll:true});
