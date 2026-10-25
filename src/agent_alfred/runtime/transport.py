@@ -92,7 +92,9 @@ class VersionedTransportPool:
 
     def catalog_epoch(self, endpoint_id: str) -> int:
         with self._lock:
-            return self._catalog_epoch.get(endpoint_id, 0)
+            # Register in-flight readers even before their first result, so
+            # discard_all/close can fence their eventual publication too.
+            return self._catalog_epoch.setdefault(endpoint_id, 0)
 
     def store_catalog(
         self, endpoint_id: str, value: object, *, epoch: int | None = None

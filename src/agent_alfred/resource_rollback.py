@@ -532,6 +532,10 @@ class ResumableRollback:
         self.process_control: BaseException | None = None
         self._incomplete: IncompleteRollback | None = None
 
+    @property
+    def settled(self) -> bool:
+        return all(step.completed for step in self._steps)
+
     def own(
         self,
         resource: object,

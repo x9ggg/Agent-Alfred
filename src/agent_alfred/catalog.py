@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, Mapping, Protocol
+from urllib.parse import urlencode
 
 from agent_alfred.clock import format_instant
 from agent_alfred.endpoints import ModelEndpoint
@@ -53,13 +54,21 @@ def list_models(
     pool,
     refresh: bool = False,
     epoch: int | None = None,
+    binding=None,
+    custom_transport=None,
 ) -> CatalogState:
-    # E03/E04 replaces this fail-closed boundary with checked custom IO.
-    if endpoint.origin == "custom":
+    custom = endpoint.origin == "custom"
+    if custom and (
+        endpoint.catalog_kind == "disabled"
+        or binding is None
+        or binding.endpoint != endpoint
+        or not binding.configured
+        or custom_transport is None
+    ):
         return CatalogState("unfetched")
     cached = pool.cached_catalog(endpoint.endpoint_id)
     state = cached if isinstance(cached, CatalogState) else CatalogState("unfetched")
-    if not (api_key or "").strip():
+    if not custom and not (api_key or "").strip():
         return state
     now = clock.monotonic()
     if (
@@ -72,7 +81,11 @@ def list_models(
     if epoch is None:
         epoch = pool.catalog_epoch(endpoint.endpoint_id)
     try:
-        payload = _fetch(endpoint, api_key=api_key, transport=transport)
+        payload = (
+            custom_transport.fetch(binding, clock)
+            if custom else _fetch(endpoint, api_key=api_key, transport=transport)
+        )
+        now = clock.monotonic()
         fetched_at = format_instant(clock.wall_utc())
         prices = {
             model_id: {
@@ -105,18 +118,22 @@ def list_models(
 
 
 def catalog_url_for(endpoint: ModelEndpoint) -> str:
-    if endpoint.catalog_url:
+    if endpoint.origin != "custom" and endpoint.catalog_url:
         return endpoint.catalog_url
     return endpoint.base_url.rstrip("/") + "/models"
 
 
-def catalog_headers(endpoint: ModelEndpoint, api_key: str) -> dict[str, str]:
-    if endpoint.endpoint_id == "anthropic":
+def catalog_headers(endpoint: ModelEndpoint, api_key: str | None) -> dict[str, str]:
+    anthropic = (
+        endpoint.catalog_kind == "anthropic" if endpoint.origin == "custom"
+        else endpoint.endpoint_id == "anthropic"
+    )
+    if anthropic:
         return {
-            "x-api-key": api_key,
+            **({"x-api-key": api_key} if api_key else {}),
             "anthropic-version": ANTHROPIC_VERSION,
         }
-    return {"Authorization": f"Bearer {api_key}"}
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
 
 def _fetch(endpoint, *, api_key, transport) -> dict[str, Any]:
@@ -125,6 +142,7 @@ def _fetch(endpoint, *, api_key, transport) -> dict[str, Any]:
     models: list[CatalogModel] = []
     prices: dict[str, dict[str, PriceQuote]] = {}
     after = None
+    seen_cursors = set()
     while True:
         page_url = url if after is None else _with_after(url, after)
         response = transport.get(
@@ -134,12 +152,24 @@ def _fetch(endpoint, *, api_key, transport) -> dict[str, Any]:
         if status != 200:
             raise CatalogFetchError(f"http_{status}")
         body = response.get("body") or {}
+        kind = endpoint.catalog_kind if endpoint.origin == "custom" else None
+        if kind and (
+            not isinstance(body, Mapping) or not isinstance(body.get("data"), list)
+        ):
+            raise CatalogFetchError("invalid_catalog")
         page_models, page_prices, cursor = parse_catalog_page(body)
+        if kind == "openai":
+            cursor = None
+        elif kind == "anthropic" and body.get("has_more") and not cursor:
+            raise CatalogFetchError("invalid_catalog_cursor")
         models.extend(page_models)
         for model_id, quote in page_prices.items():
             prices[model_id] = quote
         if not cursor:
             break
+        if cursor in seen_cursors:
+            raise CatalogFetchError("repeated_catalog_cursor")
+        seen_cursors.add(cursor)
         after = cursor
     return {"models": tuple(models), "prices": prices}
 
@@ -235,7 +265,7 @@ def _catalog_quote(unit_price) -> PriceQuote:
 
 def _with_after(url: str, after_id: str) -> str:
     joiner = "&" if "?" in url else "?"
-    return f"{url}{joiner}after_id={after_id}"
+    return url + joiner + urlencode({"after_id": after_id})
 
 
 class CatalogPriceBook:
@@ -262,7 +292,7 @@ def _remember_failure(
     now = clock.monotonic()
     retry_at = format_instant(clock.wall_utc() + timedelta(seconds=FAILURE_TTL_S))
     reason = getattr(exc, "reason", None) or type(exc).__name__
-    if previous.last_success_at and previous.models:
+    if previous.last_success_at:
         failed = CatalogState(
             health="stale",
             models=previous.models,

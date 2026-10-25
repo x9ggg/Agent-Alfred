@@ -597,3 +597,30 @@ def test_ambiguous_numeric_addresses_are_rejected_before_any_resolution(url):
 
     with pytest.raises(InvalidEndpointDefinition):
         normalize_base_url(url)
+
+
+@pytest.mark.parametrize("style", ["openai", "anthropic"])
+def test_custom_sdk_keeps_an_encoded_slash_in_the_base_prefix(tmp_path, style):
+    seen = []
+
+    def send(request):
+        seen.append(request.url.raw_path)
+        return httpx.Response(200, json=answer(style))
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as http:
+        factory = EndpointClientFactory(clock=FakeClock(), http_client=http)
+        try:
+            snapshot = captured(
+                tmp_path,
+                style,
+                authentication="none",
+                url="https://models.example/tenant%2F",
+            )
+            result = factory.create(snapshot).respond(
+                ModelRequest(ModelRef(ENDPOINT, "Opaque/Case"), None, ())
+            )
+            assert result.response.blocks[0].text == "ok"
+            route = b"/chat/completions" if style == "openai" else b"/messages"
+            assert seen == [b"/tenant%2F" + route]
+        finally:
+            factory.close()

@@ -124,6 +124,9 @@ def test_factory_invalidation_keeps_cleanup_reachable(
             if operation == "host_close":
                 invalidate = host.close
             elif operation == "dotenv":
+                # Reread only retires endpoints whose effective configuration
+                # changed. Rotate the synthetic key to exercise that boundary.
+                env_file.write_text("UNUSED=synthetic-key-rotated\n")
                 invalidate = host.reread_dotenv
             else:
 
