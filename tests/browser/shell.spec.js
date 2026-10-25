@@ -34,6 +34,12 @@ test('one shell retains SQL and consumes one mutually exclusive panel history la
 test('a retired Run cache restoration cannot remount a successor page or erase its draft',async({page})=>{
   // Synthetic persisted only checks the reconnect owner boundary, not actual BFCache.
   const session=await controlledTransport(page);
+  // The controlled stream/entry owns test-process. Keep its model DTO in that
+  // same simulated process; a real Host DTO correctly fails the process fence.
+  await page.route(/\/api\/models(?:\?.*)?$/,async route=>{
+    const response=await route.fetch(),body=await response.json();
+    await route.fulfill({response,json:{...body,process_instance_id:'test-process'}});
+  });
   await page.locator('nav a[href="/runs"]').click();
   const sourceCount=await page.evaluate(()=>window.sources.length);
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));

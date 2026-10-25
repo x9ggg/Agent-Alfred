@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from _control_output import control_line
+
 from agent_alfred.events import (
     AttemptAborted,
     AttemptCommitted,
@@ -46,7 +48,7 @@ class DraftModel:
                 BlockDelta(attempt_id=attempt.attempt_id, text="不得展示的候选流")
             )
         self.started.set()
-        print("stream-started", flush=True)
+        control_line("stream-started")
         assert self.release.wait(10)
         if self.fail:
             error = ModelError(
@@ -102,7 +104,7 @@ def main():
     )
     try:
         dashboard.start()
-        print("ready", flush=True)
+        control_line("ready")
         for line in sys.stdin:
             command = line.strip()
             if command == "stop":
@@ -131,7 +133,7 @@ def main():
                         "WHEN NEW.phase='finished' BEGIN "
                         "SELECT RAISE(ABORT,'IO fault'); END"
                     )
-            print("ok " + command, flush=True)
+            control_line("ok " + command)
     finally:
         model.release.set()
         record.set()

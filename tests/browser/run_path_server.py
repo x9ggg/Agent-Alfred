@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from _control_output import control_line
 from routing_server import RoutingModel
 
 from agent_alfred.events import CapturingSink
@@ -27,7 +28,7 @@ class Barrier:
     def wait(self):
         self.entered.set()
         if not self.release.is_set():
-            print("entered " + self.name, flush=True)
+            control_line("entered " + self.name)
         assert self.release.wait(30)
 
 
@@ -230,7 +231,7 @@ def main():
     )
     try:
         dashboard.start()
-        print("ready", flush=True)
+        control_line("ready")
         retained_original = None
         for line in sys.stdin:
             command = line.strip()
@@ -318,7 +319,7 @@ def main():
             if command == "repair-recording":
                 with sqlite3.connect(args.state / "db.sqlite3") as conn:
                     conn.execute("DROP TRIGGER fail_path_recording")
-            print("ok " + command, flush=True)
+            control_line("ok " + command)
     finally:
         record.release.set()
         publication.barrier.release.set()
