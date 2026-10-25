@@ -57,6 +57,7 @@ def project_models_page(
     catalogs: Mapping[str, CatalogState],
     observations: Mapping[str, Mapping[str, Any]] | None = None,
     keys: Mapping[str, str | None] | None = None,
+    endpoint_configurations: Mapping[str, Mapping] | None = None,
 ) -> dict[str, Any]:
     candidates = merge_candidates(
         endpoints=endpoints, pins=snapshot.pins, catalogs=catalogs
@@ -76,6 +77,7 @@ def project_models_page(
         ),
     }
     groups: dict[str, dict[str, Any]] = {}
+    active_endpoints = {endpoint.endpoint_id for endpoint in endpoints}
     for endpoint in endpoints:
         catalog = catalogs.get(endpoint.endpoint_id)
         recorded = (observations or {}).get(endpoint.endpoint_id)
@@ -102,6 +104,18 @@ def project_models_page(
             },
             "models": [],
         }
+        configuration = (endpoint_configurations or {}).get(endpoint.endpoint_id, {})
+        groups[endpoint.endpoint_id].update(
+            {
+                "origin": endpoint.origin,
+                "configured": configuration.get("configured"),
+                "configuration_issue": configuration.get("configuration_issue"),
+                "definition": configuration.get("definition"),
+                "catalog_enabled": endpoint.catalog_kind != "disabled",
+            }
+        )
+        if configuration:
+            groups[endpoint.endpoint_id]["base_url"] = configuration.get("base_url")
     for row in candidates:
         pin = snapshot.pin(row["endpoint_id"], row["model_id"])
         support = resolve_model(
@@ -111,10 +125,17 @@ def project_models_page(
             endpoints=tuple(endpoints),
         )
         can_assign = is_assignable(pin, support)
+        active = row["endpoint_id"] in active_endpoints
+        if not active:
+            can_assign = False
         disable = None
         disable_dimension = None
         if pin is not None and not can_assign:
-            disable = support.reason or "model_unsupported"
+            disable = (
+                "unknown_endpoint"
+                if not active
+                else support.reason or "model_unsupported"
+            )
             disable_dimension = "support"
         model = {
             "endpoint_id": row["endpoint_id"],
@@ -181,6 +202,9 @@ def project_models_page(
         if group is None:
             group = {
                 "endpoint_id": row["endpoint_id"],
+                "origin": "unknown",
+                "configured": False,
+                "configuration_issue": "unknown_endpoint",
                 "base_url": "",
                 "observation": {
                     "state": "configured_untested",

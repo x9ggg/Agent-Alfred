@@ -450,6 +450,10 @@ class RuntimeHost:
                 getattr(factory, "_endpoints", None)
             )
         )
+        self._endpoint_registry.bind_redactor(self._redactor)
+        self._endpoint_application_states: dict[str, str] = {}
+        self._model_application_uncertain = False
+        self._remember_endpoint_credentials(self._credential_env())
         bind_endpoints = getattr(
             self._snapshot_provider, "bind_endpoint_registry", None
         )
@@ -1101,27 +1105,79 @@ class RuntimeHost:
         with self._configuration_lock:
             return self._mutate_model_settings(expected_revision, transform)
 
-    def _mutate_model_settings(self, expected_revision, transform):
+    def _mutate_model_settings(self, expected_revision, transform, *, affected=None):
         if self._model_settings is None:
             raise RuntimeError("model settings store is not attached")
         previous = self._model_settings.snapshot()
+        if (
+            self._model_application_uncertain
+            and previous.status != "settings_write_uncertain"
+        ):
+            raise ModelSettingsError(
+                "configuration_not_applied", application_state="unknown"
+            )
         # Retire captures that overlap even a failed/rolled-back application.
         # Otherwise a capture could retain a transient candidate environment.
         self._model_configuration_generation += 1
-        result = self._model_settings.mutate(expected_revision, transform)
-        invalidate = getattr(self._factory, "invalidate_endpoint", None)
-        if callable(invalidate):
-            invalidate(previous.assignments.primary.endpoint_id)
-            new_id = result.assignments.primary.endpoint_id
-            if new_id != previous.assignments.primary.endpoint_id:
-                invalidate(new_id)
+        self._model_application_uncertain = True
+        try:
+            result = self._model_settings.mutate(expected_revision, transform)
+        except ModelSettingsError as exc:
+            if exc.save_state == "not_saved":
+                self._model_application_uncertain = False
+            raise
+        if affected is None:
+            affected = {
+                previous.assignments.primary.endpoint_id,
+                result.assignments.primary.endpoint_id,
+            }
+        affected = set(affected)
+        # The durable revision now owns the definitions, even if application
+        # fails. Never silently carry on with a client's previous address.
+        self._endpoint_application_states.update(dict.fromkeys(affected, "not_applied"))
+        try:
+            self._remember_endpoint_credentials(self._credential_env())
+            invalidate = getattr(self._factory, "invalidate_endpoint", None)
+            if callable(invalidate):
+                for endpoint_id in sorted(affected):
+                    invalidate(endpoint_id)
+            if self._catalog_scheduler_obj is not None:
+                self._catalog_scheduler_obj.bump()
+            self._endpoint_application_states.update(dict.fromkeys(affected, "applied"))
+            self._model_application_uncertain = False
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                raise
+            self._model_application_uncertain = False
+            raise ModelSettingsError(
+                "configuration_not_applied",
+                save_state="saved",
+                application_state="not_applied",
+            ) from exc
         return result
+
+    def _remember_endpoint_credentials(self, environment):
+        snapshot = (
+            None if self._model_settings is None else self._model_settings.snapshot()
+        )
+        for endpoint in self._endpoint_registry.rows(snapshot):
+            self._endpoint_registry.resolve(
+                endpoint.endpoint_id, environment, settings_snapshot=snapshot
+            )
 
     def reread_dotenv(self) -> dict[str, str]:
         with self._configuration_lock:
             return self._reread_dotenv()
 
     def _reread_dotenv(self) -> dict[str, str]:
+        if self._model_settings is not None and (
+            self._model_settings.snapshot().status == "settings_write_uncertain"
+        ):
+            raise ModelSettingsError(
+                "settings_write_uncertain",
+                save_state="unknown",
+                application_state="unknown",
+            )
         if self._credentials is None or not self._credentials.can_reread:
             raise RuntimeError("dotenv_unavailable")
         from dataclasses import replace
@@ -1134,11 +1190,13 @@ class RuntimeHost:
         old_integration_state = self._integrations.checkpoint()
         old_mcp_environment = self._mcp.environment_checkpoint()
         old_application = self._integration_application
+        old_model_application = self._model_application_uncertain
         previous = self._tool_authorization.registry
         bind = getattr(self._snapshot_provider, "bind_environ", None)
         try:
             overlay = self._credentials.prepare()
             values = merge_credentials(self._credentials._process, overlay)
+            self._remember_endpoint_credentials(values)
             self._integrations.prepare(values)
             mcp_affected = self._mcp.affected_env(values)
             policies = {
@@ -1171,8 +1229,11 @@ class RuntimeHost:
             self._tool_authorization.registry = candidate
             self._mcp.publish_env(values, mcp_affected)
             self._integration_application = "applied"
+            self._endpoint_application_states.clear()
+            self._model_application_uncertain = False
         except BaseException as exc:
             self._integration_application = old_application
+            self._model_application_uncertain = old_model_application
             try:
                 self._credentials.publish(old_overlay)
                 self._integrations.restore(old_integration_state)
@@ -1183,6 +1244,13 @@ class RuntimeHost:
                 self._tool_authorization.registry = previous
             except BaseException:
                 self._integration_application = "not_applied"
+                self._model_application_uncertain = True
+                self._endpoint_application_states.update(
+                    dict.fromkeys(
+                        (row.endpoint_id for row in self._endpoint_rows()),
+                        "not_applied",
+                    )
+                )
                 previous.suspend_external(
                     "configuration_not_applied; reread .env to repair"
                 )
@@ -1211,6 +1279,15 @@ class RuntimeHost:
 
         endpoints = self._endpoint_rows()
         env = self._credential_env()
+        snapshot = (
+            None if self._model_settings is None else self._model_settings.snapshot()
+        )
+        bindings = {
+            endpoint.endpoint_id: self._endpoint_registry.resolve(
+                endpoint.endpoint_id, env, settings_snapshot=snapshot
+            )
+            for endpoint in endpoints
+        }
         observations: dict[str, dict] = {}
         catalogs: dict[str, CatalogState] = {}
         pool = getattr(self._factory, "transport_pool", None)
@@ -1228,6 +1305,28 @@ class RuntimeHost:
             overlay={},
             observations=observations,
             catalogs=catalogs,
+            bindings=bindings,
+            settings_snapshot=snapshot,
+            application_states=(
+                dict.fromkeys((row.endpoint_id for row in endpoints), "unknown")
+                if self._model_application_uncertain
+                else self._endpoint_application_states
+            ),
+        )
+
+        result["endpoints"] = self._redactor.redact_jsonable(result["endpoints"])
+        result["settings_status"] = (
+            "settings_invalid" if snapshot is None else snapshot.status
+        )
+        result["settings_revision"] = 0 if snapshot is None else snapshot.revision
+        result["endpoint_application_state"] = (
+            "unknown"
+            if snapshot is None
+            or snapshot.status != "ok"
+            or self._model_application_uncertain
+            else "not_applied"
+            if "not_applied" in self._endpoint_application_states.values()
+            else "applied"
         )
 
         result["mcp"] = self._mcp.snapshot()
@@ -1282,9 +1381,9 @@ class RuntimeHost:
                     assigned_endpoint_id=snapshot.assignments.primary.endpoint_id,
                     keys=keys,
                 )
+        connections = self.connections()
         observed = {
-            row["endpoint_id"]: row["observation"]
-            for row in self.connections()["endpoints"]
+            row["endpoint_id"]: row["observation"] for row in connections["endpoints"]
         }
         return project_models_page(
             snapshot=snapshot,
@@ -1292,6 +1391,9 @@ class RuntimeHost:
             catalogs=catalogs,
             observations=observed,
             keys=keys,
+            endpoint_configurations={
+                row["endpoint_id"]: row for row in connections["endpoints"]
+            },
         )
 
     def routing_snapshot(self):
@@ -1316,9 +1418,11 @@ class RuntimeHost:
             with self._lifecycle:
                 self._routing_statistics_cleanup.close()
             return query_statistics(
-                self._routing_statistics_path, window=window,
+                self._routing_statistics_path,
+                window=window,
                 as_of=self._clock.wall_utc(),
-                process_instance_id=self._process_instance_id, cancelled=cancelled,
+                process_instance_id=self._process_instance_id,
+                cancelled=cancelled,
                 _deadline=deadline,
             )
         except BaseException as exc:
@@ -1342,7 +1446,9 @@ class RuntimeHost:
         )
         if graph is None:
             return dict(
-                envelope, status="unavailable", reason="graph_not_published",
+                envelope,
+                status="unavailable",
+                reason="graph_not_published",
                 description=None,
             )
         return dict(envelope, status="available", description=graph.describe())
@@ -1402,6 +1508,19 @@ class RuntimeHost:
         def transform(snapshot):
             endpoint_id = body.get("endpoint_id")
             model_id = body.get("model_id")
+            if op in {"pin", "assign"}:
+                if endpoint_id not in {
+                    row.endpoint_id for row in self._endpoint_registry.rows(snapshot)
+                }:
+                    code = (
+                        "endpoint_deleted"
+                        if any(
+                            row.endpoint_id == endpoint_id
+                            for row in snapshot.deleted_endpoints
+                        )
+                        else "unknown_endpoint"
+                    )
+                    raise ModelSettingsError(code)
             if op == "pin":
                 return pin(snapshot, endpoint_id=endpoint_id, model_id=model_id)
             if op == "unpin":
@@ -1442,6 +1561,151 @@ class RuntimeHost:
 
         self.mutate_model_settings(expected, transform)
         return self.models()
+
+    def apply_endpoint_settings(self, body: dict) -> dict:
+        from agent_alfred.endpoint_definitions import (
+            CreationReceipt,
+            CustomEndpoint,
+            InvalidEndpointDefinition,
+            create_request_id,
+            parse_definition,
+        )
+
+        expected = body.get("expected_revision")
+        if type(expected) is not int or expected < 0:
+            raise ModelSettingsError("invalid_endpoint_definition", "expected_revision")
+        if body.get("op") != "create":
+            endpoint_id = body.get("endpoint_id")
+            if body.get("op") not in ("update", "delete"):
+                raise ModelSettingsError("invalid_endpoint_definition", "op")
+            allowed = {"op", "expected_revision", "endpoint_id"}
+            if body.get("op") == "update":
+                allowed.add("definition")
+            if set(body) != allowed:
+                raise ModelSettingsError("invalid_endpoint_definition", "fields")
+            if any(
+                row.endpoint_id == endpoint_id and row.origin == "builtin"
+                for row in self._endpoint_rows()
+            ):
+                raise ModelSettingsError("endpoint_readonly", endpoint_id=endpoint_id)
+            raise ModelSettingsError("invalid_endpoint_definition", "op")
+        if set(body) != {"op", "expected_revision", "request_id", "definition"}:
+            raise ModelSettingsError("invalid_endpoint_definition", "fields")
+        try:
+            definition = parse_definition(body["definition"])
+            request_id = create_request_id(body["request_id"])
+        except InvalidEndpointDefinition as exc:
+            raise ModelSettingsError("invalid_endpoint_definition", exc.field) from exc
+        with self._configuration_lock:
+            if self._model_settings is None:
+                raise ModelSettingsError("settings_invalid")
+            current = self._model_settings.snapshot()
+            if current.status != "ok":
+                uncertain = current.status == "settings_write_uncertain"
+                raise ModelSettingsError(
+                    current.status,
+                    save_state="unknown" if uncertain else "not_saved",
+                    application_state="unknown" if uncertain else "not_applied",
+                )
+            receipt = self._model_settings.creation_receipt(
+                request_id, for_mutation=True
+            )
+            if receipt is not None:
+                if receipt.definition_fingerprint != definition.fingerprint:
+                    raise ModelSettingsError(
+                        "create_request_conflict", request_id=request_id
+                    )
+                endpoint_id = receipt.endpoint_id
+                if current.endpoint(endpoint_id) is None:
+                    raise ModelSettingsError(
+                        "endpoint_deleted",
+                        endpoint_id=endpoint_id,
+                        request_id=request_id,
+                    )
+            else:
+                reserved = {row.endpoint_id for row in self._endpoint_rows()} | {
+                    row.endpoint_id for row in current.deleted_endpoints
+                }
+                endpoint_id = "custom-" + uuid.uuid4().hex
+                while endpoint_id in reserved:
+                    endpoint_id = "custom-" + uuid.uuid4().hex
+
+                def create(snapshot):
+                    return replace(
+                        snapshot,
+                        custom_endpoints=snapshot.custom_endpoints
+                        + (CustomEndpoint(endpoint_id, 1, definition),),
+                        create_receipts=snapshot.create_receipts
+                        + (
+                            CreationReceipt(
+                                request_id, definition.fingerprint, endpoint_id
+                            ),
+                        ),
+                    )
+
+                try:
+                    self._mutate_model_settings(
+                        expected, create, affected={endpoint_id}
+                    )
+                except ModelSettingsError as exc:
+                    exc.details.update(endpoint_id=endpoint_id, request_id=request_id)
+                    raise
+            application = (
+                "unknown"
+                if self._model_application_uncertain
+                else self._endpoint_application_states.get(endpoint_id, "applied")
+            )
+            try:
+                connections = self._connections()
+            except Exception as exc:
+                raise ModelSettingsError(
+                    "connections_unavailable",
+                    save_state="saved",
+                    application_state=application,
+                    endpoint_id=endpoint_id,
+                    request_id=request_id,
+                ) from exc
+            return {
+                "process_instance_id": self._process_instance_id,
+                "settings_revision": self._model_settings.snapshot().revision,
+                "endpoint_id": endpoint_id,
+                "request_id": request_id,
+                "save_state": "saved",
+                "application_state": application,
+                "connections": connections,
+            }
+
+    def endpoint_creation_receipt(self, request_id: str) -> dict:
+        from agent_alfred.endpoint_definitions import (
+            InvalidEndpointDefinition,
+            create_request_id,
+        )
+
+        try:
+            request_id = create_request_id(request_id)
+        except InvalidEndpointDefinition as exc:
+            raise ModelSettingsError("invalid_endpoint_definition", exc.field) from exc
+        with self._configuration_lock:
+            if self._model_settings is None:
+                raise ModelSettingsError("create_receipt_unavailable")
+            receipt = self._model_settings.creation_receipt(request_id)
+            current = self._model_settings.snapshot()
+            status = (
+                "not_found"
+                if receipt is None
+                else (
+                    "active"
+                    if current.endpoint(receipt.endpoint_id) is not None
+                    else "deleted"
+                )
+            )
+            return {
+                "process_instance_id": self._process_instance_id,
+                "settings_revision": current.revision,
+                "request_id": request_id,
+                "status": status,
+                "endpoint_id": None if receipt is None else receipt.endpoint_id,
+            }
 
     def probe_auth(self, endpoint_id: str) -> None:
         if endpoint_id == "tavily":
@@ -1590,6 +1854,28 @@ class RuntimeHost:
             return "recording_unavailable"
         if self._mutating:
             return "mutation_in_flight"
+        if self._model_application_uncertain:
+            return "admission_failed"
+        if self._model_settings is not None:
+            settings = self._model_settings.snapshot()
+            if settings.status == "settings_write_uncertain":
+                return "admission_failed"
+            roles = (settings.assignments.primary, settings.assignments.retrieval_gate)
+            rows = {
+                row.endpoint_id: row for row in self._endpoint_registry.rows(settings)
+            }
+            if any(
+                ref is not None
+                and (
+                    ref.endpoint_id not in rows
+                    or self._endpoint_application_states.get(ref.endpoint_id)
+                    == "not_applied"
+                    # E03 removes this guard only with a checked transport.
+                    or rows[ref.endpoint_id].origin == "custom"
+                )
+                for ref in roles
+            ):
+                return "admission_failed"
         self._tool_authorization.check_disk_health()
         return None
 
