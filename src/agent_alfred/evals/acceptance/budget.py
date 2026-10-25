@@ -394,9 +394,25 @@ class _SimulationDispatchClient:
                 http_client=self.http,
                 max_retries=budget.execution_policy["max_retries"],
             )
-            self.inner = self.factory.create(
-                replace(snapshot, api_key="offline-synthetic-credential-admission")
-            )
+            # This authority is MockTransport-only. Keep the captured address,
+            # identity and protocol, and replace credentials coherently in both
+            # fields consumed by the factory. Re-resolving would lose the Run's
+            # frozen destination; changing only api_key leaves a stale binding.
+            binding = snapshot.primary_binding
+            key = "offline-synthetic-credential-admission"
+            if binding is not None:
+                if binding.authentication_mode == "none":
+                    key = None
+                missing_key = binding.configuration_issue == "credential_missing"
+                binding = replace(
+                    binding, api_key=key,
+                    configured=binding.configured or missing_key,
+                    configuration_issue=None if missing_key
+                    else binding.configuration_issue,
+                )
+            self.inner = self.factory.create(replace(
+                snapshot, api_key=key, primary_binding=binding,
+            ))
             owner.publish(self)
         except BaseException as failure:
             owner.fail(failure)

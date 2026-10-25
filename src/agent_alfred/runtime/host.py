@@ -1208,7 +1208,12 @@ class RuntimeHost:
         if self._credentials is None or not self._credentials.can_reread:
             raise RuntimeError("dotenv_unavailable")
         if self._catalog_scheduler_obj is not None:
-            self._catalog_scheduler_obj.retry_cleanup()
+            try:
+                self._catalog_scheduler_obj.retry_cleanup()
+            except Exception:
+                # The scheduler retains the failed owner. Report a bounded,
+                # safe reload failure without publishing any new environment.
+                raise RuntimeError("dotenv_reload_failed") from None
         from dataclasses import replace
 
         from agent_alfred.connections import merge_credentials

@@ -22,6 +22,7 @@ test('manual pin chooses a protocol explicitly and assignments stay separate eve
   await form.getByRole('combobox',{name:'协议（必选）',exact:true}).selectOption('anthropic');
   await save.focus();await page.keyboard.press('Enter');
   await expect(form.getByRole('status')).toContainText('已确认钉选');
+  await expect(form.getByRole('status')).toBeFocused();
   await expect(page.locator('.settings-toolbar [role="status"]')).toContainText('设置 revision 1');
   expect(fixture.state.posts).toEqual([{op:'pin',expected_revision:0,endpoint_id:'custom-unconfigured',model_id:'opaque-model:Case/1',wire_style_override:'anthropic'}]);
   const row=page.locator('[data-model="custom-unconfigured:opaque-model:Case/1"]');
@@ -150,6 +151,7 @@ for(const failure of [
   await page.goto('/models');const form=await fill(page);
   await form.getByRole('button',{name:'保存并钉选模型',exact:true}).click();
   await expect(form.getByRole('status')).toContainText(failure.code);
+  await expect(form.getByRole('status')).toBeFocused();
   await form.getByRole('button',{name:'核对手动钉选结果',exact:true}).click();
   await expect(form.getByRole('button',{name:'基于当前版本继续编辑',exact:true})).toBeDisabled();
   await expect(form.getByRole('button',{name:'保存并钉选模型',exact:true})).toBeDisabled();

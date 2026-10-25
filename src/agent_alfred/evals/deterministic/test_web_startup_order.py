@@ -385,7 +385,7 @@ def test_host_construction_failure_closes_constructed_broker_and_prior_resources
 
     monkeypatch.setattr(wiring_module, "SSEBroker", BrokerBeforeHost)
     monkeypatch.setattr(wiring_module, "build_host", fail_host)
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     dashboard = build_dashboard(
         state_dir=tmp_path,

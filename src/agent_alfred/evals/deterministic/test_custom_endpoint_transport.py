@@ -322,11 +322,17 @@ def test_resolver_rebinding_is_checked_on_each_connection(tmp_path):
 
 @pytest.mark.parametrize("style", ["openai", "anthropic"])
 @pytest.mark.parametrize("allowed", [True, False])
+@pytest.mark.parametrize(
+    "hostname,wire_hostname",
+    [("models.example", "models.example"), ("faß.invalid", "xn--fa-hia.invalid")],
+)
 def test_sdk_network_path_connects_the_checked_ip_and_keeps_tls_hostname(
     tmp_path,
     monkeypatch,
     style,
     allowed,
+    hostname,
+    wire_hostname,
 ):
     import json
     import os
@@ -418,20 +424,22 @@ def test_sdk_network_path_connects_the_checked_ip_and_keeps_tls_hostname(
     )
     monkeypatch.setenv("HTTPS_PROXY", "http://unwanted-proxy.invalid:1234")
     factory = EndpointClientFactory(clock=clock, max_retries=0)
-    snapshot = captured(tmp_path, style, authentication="none")
+    snapshot = captured(
+        tmp_path, style, authentication="none", url=f"https://{hostname}/prefix/v1"
+    )
     try:
         result = factory.create(snapshot).respond(
             ModelRequest(ModelRef(ENDPOINT, "Opaque/Case"), None, ()),
             deadline=5,
         )
-        assert resolves == [("models.example", 443)]
+        assert resolves == [(wire_hostname, 443)]
         if allowed:
             assert result.response.blocks[0].text == "ok"
             assert connects == [("10.1.2.3", 443)]
-            assert tls == [(ssl.CERT_REQUIRED, True, "models.example", 4)]
+            assert tls == [(ssl.CERT_REQUIRED, True, wire_hostname, 4)]
             assert all(0 < value <= 5 for value in timeouts) and timeouts[-1] == 3
             packet = b"".join(writes).lower()
-            assert b"host: models.example" in packet
+            assert b"host: " + wire_hostname.encode("ascii") in packet
             assert b"authorization:" not in packet and b"x-api-key:" not in packet
         else:
             assert result.response is None

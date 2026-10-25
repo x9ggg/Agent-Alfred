@@ -1,14 +1,31 @@
 import {test, expect} from '@playwright/test';
 import {memoryServer} from './memory-server.js';
+import {execFile} from 'node:child_process';
+import {readFile, writeFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {promisify} from 'node:util';
+
+const execute=promisify(execFile);
 
 test('real Host creates, uses, repairs references and deletes a custom endpoint preserving history', async ({page}, testInfo) => {
-  const server = await memoryServer();
+  test.setTimeout(60000);
+  const python=resolve('.venv/bin/python'), script=resolve('tests/browser/catalog_server.py');
+  let legacySettings;
+  const server = await memoryServer({script,prepare:async directory=>{
+    await execute(python,[script,'--port','0','--state',directory,'--seed-legacy']);
+    legacySettings=await readFile(directory+'/model_settings.json','utf8');
+    await writeFile(directory+'/.env','RUNTIME_URL=https://second-offline.example/new/v2\nRUNTIME_KEY=runtime-synthetic-before\n');
+  }});
   const reads = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/models') reads.push(request.url());
   });
   try {
     await page.goto(server.origin + '/connections');
+    expect(await readFile(server.directory+'/model_settings.json','utf8')).toBe(legacySettings);
+    const oldRun=await(await page.request.get(server.origin+'/api/run-evidence?run_id=pre-endpoint-run')).json();
+    expect(oldRun.endpoint_bindings_status).toBe('unknown');
+    expect(oldRun.endpoint_bindings).toBeNull();
     const endpointForm = page.getByRole('region', {name:'新建自定义端点', exact:true});
     await endpointForm.getByRole('textbox', {name:'端点显示名', exact:true}).fill('离线公共路径端点');
     await endpointForm.getByRole('textbox', {name:'Base URL', exact:true}).fill('https://offline.example/prefix/v1');
@@ -18,6 +35,9 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await endpointForm.getByRole('button', {name:'保存新端点', exact:true}).click();
     const {endpoint_id} = await (await created).json();
     await expect(endpointForm.getByRole('status')).toContainText('已确认保存');
+    const upgraded=JSON.parse(await readFile(server.directory+'/model_settings.json','utf8'));
+    expect(upgraded.schema_version).toBe(2);
+    expect(upgraded.pins[0].price_override).toEqual({output:'0.25'});
     await page.getByRole('navigation', {name:'主导航'}).getByRole('link', {name:'模型', exact:true}).click();
     const form = page.getByRole('region', {name:'手动添加模型', exact:true});
     await form.getByRole('combobox', {name:'模型端点', exact:true}).selectOption(endpoint_id);
@@ -61,13 +81,52 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await page.goto(server.origin + `/runs/${run_id}`);
     await expect(page.locator('.run-endpoint-bindings')).toContainText('离线公共路径端点 · 自定义');
     await expect(page.locator('.run-endpoint-bindings')).toContainText('实际调用以 Attempt 为准');
+    // The real CLI entry reopens the same state after the Dashboard releases
+    // its lease. No second process borrows an already-owned state directory.
+    let cliOutput;
+    await server.restart({beforeStart:async()=>{
+      cliOutput=(await execute(python,[script,'--port',new URL(server.origin).port,
+        '--state',server.directory,'--cli-message','/skills off\nCLI 自定义端点路径'],
+        {cwd:server.directory})).stdout;
+    }});
+    expect(cliOutput).toContain('dashboard on');
+    const runs=await(await page.request.get(server.origin+'/api/runs?filter=all')).json();
+    const cliRun=runs.runs.find(run=>run.gateway==='cli' && run.run_id!=='pre-endpoint-run');
+    expect(cliRun).toBeTruthy();
+    const cliEvidence=await(await page.request.get(server.origin+`/api/run-evidence?run_id=${cliRun.run_id}`)).json();
+    expect(cliEvidence.endpoint_bindings.primary).toMatchObject({endpoint_id,model_id:'manual-runtime',wire_style:'anthropic',authentication_mode:'none'});
+    expect(cliEvidence.attempts.length).toBeGreaterThan(0);
+    // Explicitly enable a standard catalog, then select a catalog model.
     await page.goto(server.origin + '/connections');
     await page.locator(`[data-endpoint="${endpoint_id}"]`).getByRole('button', {name:'编辑端点', exact:true}).click();
     const edit=page.getByRole('region', {name:'编辑自定义端点', exact:true});
+    await edit.getByRole('combobox',{name:'目录类型',exact:true}).selectOption('openai');
+    await edit.getByRole('button',{name:'保存端点修改',exact:true}).click();
+    await expect(edit.getByRole('status')).toContainText('已确认保存');
+    await server.send('assert-catalog-count 0');
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'模型',exact:true}).click();
+    await page.locator(`[data-endpoint="${endpoint_id}"]`).getByRole('button',{name:'展开此端点',exact:true}).click();
+    const directoryRow=page.locator(`[data-model="${endpoint_id}:directory/Model"]`);
+    await directoryRow.getByText('模型详情',{exact:true}).click();
+    await directoryRow.getByRole('button',{name:'钉选',exact:true}).click();
+    await expect(directoryRow).toContainText('已钉选');
+    await directoryRow.getByRole('combobox',{name:'线路形状',exact:true}).selectOption('openai');
+    await directoryRow.getByRole('button',{name:'保存线路',exact:true}).click();
+    await expect(directoryRow.locator('[data-dimension="support"]')).toContainText('未验证');
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'连接',exact:true}).click();
+    await page.locator(`[data-endpoint="${endpoint_id}"]`).getByRole('button',{name:'编辑端点',exact:true}).click();
     await edit.getByRole('textbox', {name:'端点显示名', exact:true}).fill('编辑后的离线端点');
-    await edit.getByRole('textbox', {name:'Base URL', exact:true}).fill('https://second-offline.example/new/v2');
+    await edit.getByRole('combobox',{name:'Base URL 来源',exact:true}).selectOption('environment');
+    await edit.getByRole('textbox',{name:'地址环境变量',exact:true}).fill('RUNTIME_URL');
+    await edit.getByRole('combobox',{name:'认证方式',exact:true}).selectOption('environment');
+    await edit.getByRole('textbox',{name:'密钥环境变量',exact:true}).fill('RUNTIME_KEY');
+    await edit.getByRole('combobox',{name:'目录类型',exact:true}).selectOption('disabled');
     await edit.getByRole('button', {name:'保存端点修改', exact:true}).click();
     await expect(edit.getByRole('status')).toContainText('已确认保存');
+    await writeFile(server.directory+'/.env','RUNTIME_URL=https://reread-offline.example/new/v3\nRUNTIME_KEY=runtime-synthetic-after\n');
+    const reread=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/connections/reread');
+    await page.getByRole('button',{name:'重新读取 .env',exact:true}).click();
+    expect((await reread).status()).toBe(200);
     await page.getByRole('button', {name:'新建会话', exact:true}).click();
     const input=page.getByRole('textbox', {name:'消息'});
     if(!await input.isVisible())await page.locator('#shell-toolbar [data-open-panel="mainbar"]').click();
@@ -77,7 +136,7 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     const nextRun=await (await next).json();
     await expect(page.getByRole('region', {name:'主对话'})).toContainText('已保存');
     const newEvidence=await (await page.request.get(server.origin + `/api/run-evidence?run_id=${nextRun.run_id}`)).json();
-    expect(newEvidence.endpoint_bindings.primary).toMatchObject({endpoint_id,display_name:'编辑后的离线端点',base_url:'https://second-offline.example/new/v2',endpoint_revision:2});
+    expect(newEvidence.endpoint_bindings.primary).toMatchObject({endpoint_id,display_name:'编辑后的离线端点',base_url:'https://reread-offline.example/new/v3',endpoint_revision:3,authentication_mode:'environment'});
     expect(newEvidence.endpoint_bindings.primary.effective_generation).not.toBe(evidence.endpoint_bindings.primary.effective_generation);
     const oldEvidence=await (await page.request.get(server.origin + `/api/run-evidence?run_id=${run_id}`)).json();
     expect(oldEvidence.endpoint_bindings).toEqual(evidence.endpoint_bindings);
@@ -118,6 +177,9 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await row.getByText('模型详情',{exact:true}).click();
     await row.getByRole('button',{name:'取消钉选',exact:true}).click();
     await expect(row).toHaveCount(0);
+    await directoryRow.getByText('模型详情',{exact:true}).click();
+    await directoryRow.getByRole('button',{name:'取消钉选',exact:true}).click();
+    await expect(directoryRow).toHaveCount(0);
     await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'连接',exact:true}).click();
     await endpoint.getByRole('button',{name:'删除端点',exact:true}).click();
     await deletion.getByRole('button',{name:'核对删除影响',exact:true}).click();
@@ -139,7 +201,12 @@ test('real Host creates, uses, repairs references and deletes a custom endpoint 
     await expect(page.locator('.run-endpoint-bindings')).toContainText('离线公共路径端点 · 自定义');
     await expect(page.locator('.run-endpoint-bindings')).toContainText('https://offline.example/prefix/v1');
     const tombstone=await (await page.request.get(server.origin+'/api/connections/endpoints?'+new URLSearchParams({endpoint_id}))).json();
-    expect(tombstone).toMatchObject({status:'deleted',endpoint_id,endpoint_revision:2});
+    expect(tombstone).toMatchObject({status:'deleted',endpoint_id,endpoint_revision:3});
+    const legacy=await(await page.request.get(server.origin+'/api/run-evidence?run_id=pre-endpoint-run')).json();
+    expect(legacy.endpoint_bindings_status).toBe('unknown');
+    expect(legacy.endpoint_bindings).toBeNull();
+    const savedCLI=await(await page.request.get(server.origin+`/api/run-evidence?run_id=${cliRun.run_id}`)).json();
+    expect(savedCLI.endpoint_bindings).toEqual(cliEvidence.endpoint_bindings);
   } finally {
     await server.close();
   }

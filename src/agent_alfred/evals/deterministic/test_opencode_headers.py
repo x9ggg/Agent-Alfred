@@ -7,9 +7,11 @@ import pytest
 
 from agent_alfred.clock import FakeClock
 from agent_alfred.endpoint_factory import EndpointClientFactory
+from agent_alfred.endpoint_resolution import EndpointRegistry
 from agent_alfred.endpoints import ModelEndpoint, ModelRoute
 from agent_alfred.evals.deterministic.test_endpoint_factory import snapshot
 from agent_alfred.model import ModelRef, ModelRequest
+from agent_alfred.runtime.config import MutableAssignmentProvider
 
 
 def test_default_factory_sends_truthful_client_and_stable_session_headers():
@@ -228,18 +230,39 @@ def test_headers_survive_both_codecs_retry_and_stream_fallback(style, model, mod
 
 
 @pytest.mark.parametrize(
-    "base,path",
+    "base,path,expected_url",
     [
-        ("https://example.invalid/v1", "/chat/completions"),
-        ("https://opencode.ai.evil.invalid/zen/go/v1", "/chat/completions"),
-        ("http://opencode.ai/zen/go/v1", "/chat/completions"),
-        ("https://opencode.ai/zen/v1", "/chat/completions"),
-        ("https://opencode.ai/zen/go/v1-extra", "/chat/completions"),
-        ("https://opencode.ai:444/zen/go/v1", "/chat/completions"),
-        ("https://opencode.ai/zen/go/v1", "https://example.invalid/chat/completions"),
+        (
+            "https://example.invalid/v1", "/chat/completions",
+            "https://example.invalid/v1/chat/completions",
+        ),
+        (
+            "https://opencode.ai.evil.invalid/zen/go/v1", "/chat/completions",
+            "https://opencode.ai.evil.invalid/zen/go/v1/chat/completions",
+        ),
+        (
+            "http://opencode.ai/zen/go/v1", "/chat/completions",
+            "http://opencode.ai/zen/go/v1/chat/completions",
+        ),
+        (
+            "https://opencode.ai/zen/v1", "/chat/completions",
+            "https://opencode.ai/zen/v1/chat/completions",
+        ),
+        (
+            "https://opencode.ai/zen/go/v1-extra", "/chat/completions",
+            "https://opencode.ai/zen/go/v1-extra/chat/completions",
+        ),
+        (
+            "https://opencode.ai:444/zen/go/v1", "/chat/completions",
+            "https://opencode.ai:444/zen/go/v1/chat/completions",
+        ),
+        (
+            "https://opencode.ai/zen/go/v1", "https://example.invalid/chat/completions",
+            "https://example.invalid/chat/completions",
+        ),
     ],
 )
-def test_other_destinations_do_not_receive_opencode_identity(base, path):
+def test_other_destinations_do_not_receive_opencode_identity(base, path, expected_url):
     seen = []
 
     def send(request):
@@ -257,11 +280,16 @@ def test_other_destinations_do_not_receive_opencode_identity(base, path):
     row = ModelEndpoint(
         "opencode-go", base, "UNUSED", {"m": ModelRoute("openai", path)}
     )
+    assignments = MutableAssignmentProvider(
+        endpoint_id="opencode-go", model_id="m", wire_style="openai",
+        api_key="synthetic-test-key",
+    )
+    assignments.bind_endpoint_registry(EndpointRegistry((row,)))
     with httpx.Client(transport=httpx.MockTransport(send)) as http:
         factory = EndpointClientFactory(
             clock=FakeClock(), endpoints=(row,), http_client=http
         )
-        client = factory.create(snapshot(model="m"))
+        client = factory.create(assignments.capture())
         result = client.respond(
             ModelRequest(
                 ModelRef("opencode-go", "m"),
@@ -273,6 +301,7 @@ def test_other_destinations_do_not_receive_opencode_identity(base, path):
         assert result.response is not None
         factory.close()
     assert len(seen) == 1
+    assert str(seen[0].url) == expected_url
     assert "x-opencode-session" not in seen[0].headers
     assert not seen[0].headers["user-agent"].startswith("agent-alfred/")
 

@@ -1,4 +1,5 @@
 import {node} from './dom.js';
+import {settingsFocus} from './settings-focus.js';
 
 /** @typedef {Record<string, any>} Wire */
 const STORAGE='alfred.endpoint-edit.v1';
@@ -50,6 +51,7 @@ export function endpointEditing(root,options) {
     if(saved?.version===1){endpointId=saved.endpointId;baseline=saved.baseline;values=saved.values;frozen=saved.frozen;status=saved.status;message=saved.message;instance=saved.instance || '';if(status==='pending'){status='unknown';message='原编辑结果未确认；保留冻结提交，不会自动重送。';}}
   } catch {storageFailed=true;}
   const panel=node('section');panel.className='settings-group sy-panel endpoint-edit';panel.setAttribute('aria-label','编辑自定义端点');panel.hidden=!endpointId;
+  const focus=settingsFocus(panel);
   const header=node('header'),heading=node('h2','编辑自定义端点');header.className='sy-panel-header';heading.className='sy-panel-eyebrow';
   header.append(heading,node('p','保存完整定义；连接观测、配置应用和保存结果分别核对。'));
   const form=node('form');form.className='settings-endpoint-form sy-panel-body';
@@ -73,7 +75,7 @@ export function endpointEditing(root,options) {
   const credential=field('key_variable','密钥环境变量');
   field('catalog_kind','目录类型',[['disabled','不启用目录'],['openai','OpenAI 标准目录'],['anthropic','Anthropic 标准目录']]);
   const help=node('p','只填写环境变量名；隐藏分支不会提交。保存不触发连接测试。');help.className='setting-help';
-  const fact=node('p');fact.setAttribute('role','status');
+  const fact=node('p');fact.setAttribute('role','status');fact.tabIndex=-1;
   const receipt=node('p');receipt.className='settings-metadata';
   const actions=node('div');actions.className='settings-actions';
   const save=node('button','保存端点修改');save.type='submit';save.className='sy-button-accent';save.dataset.focusKey='endpoint-edit:save';
@@ -119,6 +121,7 @@ export function endpointEditing(root,options) {
     if(!frozen)return;
     if(same){frozen={...frozen,expected_revision:current.settings_revision,endpoint_revision:currentRow()?.endpoint_revision};compared=false;}
     const submitted=frozen,epoch=generation,attempt=++operation;
+    const focusRequest=document.activeElement===save || document.activeElement===retry?focus.capture():null;
     pending=true;status='pending';message='正在保存冻结定义…';persist();update();
     try {
       const response=await fetch('/api/connections/endpoints',{method:'POST',headers:{'Content-Type':'application/json','x-agent-alfred-csrf':options.csrf()},body:JSON.stringify({op:'update',expected_revision:submitted.expected_revision,endpoint_id:submitted.endpoint_id,definition:submitted.definition})});
@@ -136,7 +139,7 @@ export function endpointEditing(root,options) {
         compared=false;if(body.save_state==='saved')options.onChanged();
       } else throw new Error('unknown_identity');
     } catch {if(alive && epoch===generation && attempt===operation && submitted===frozen){status='unknown';message='编辑响应丢失；正在按目标身份与版本核对，原提交不会自动重送。';}}
-    finally {if(alive && epoch===generation && attempt===operation){pending=false;persist();update();if(status==='unknown')void reconcile(false);}}
+    finally {if(alive && epoch===generation && attempt===operation){pending=false;persist();update();focus.restore(focusRequest,fact);if(status==='unknown')void reconcile(false);}}
   }
   /** Only an explicit applicable read permits a new write after a conflict.
    * @param {boolean} explicit
@@ -196,6 +199,6 @@ export function endpointEditing(root,options) {
       if(connected && current && frozen && ['unknown','uncertain'].includes(status) && !autoChecked){autoChecked=true;void reconcile(false);}
     },
     leaveState:()=>({dirty:dirty(),pending,summary:'端点编辑有未保存输入；离开将放弃新编辑，已提交修改仍可能完成，冻结目标与版本保留供核对。'}),
-    close(){alive=false;generation++;operation++;read++;if(frozen && ['pending','unknown','uncertain','conflict'].includes(status)){if(status==='pending')status='unknown';values={...frozen.values};persist();}else {try{sessionStorage.removeItem(STORAGE);}catch{/* Keep the current page draft. */}}},
+    close(){alive=false;focus.close();generation++;operation++;read++;if(frozen && ['pending','unknown','uncertain','conflict'].includes(status)){if(status==='pending')status='unknown';values={...frozen.values};persist();}else {try{sessionStorage.removeItem(STORAGE);}catch{/* Keep the current page draft. */}}},
   };
 }

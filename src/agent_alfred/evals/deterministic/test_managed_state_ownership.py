@@ -320,7 +320,7 @@ def test_dashboard_closes_trace_root_when_drain_start_interrupts(
     )
     from agent_alfred.wiring import build_dashboard
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = SystemExit(78)
     real_thread = trace_module.threading.Thread
@@ -379,7 +379,7 @@ def test_dashboard_trace_init_waits_for_root_cleanup_before_downgrade(
     from agent_alfred.resource_rollback import IncompleteRollback
     from agent_alfred.wiring import build_dashboard
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     failure = RuntimeError("trace thread construction failed")
     real_thread = trace_module.threading.Thread
@@ -432,7 +432,7 @@ def test_trace_root_is_owned_before_sink_constructor_accepts_it(
     )
     from agent_alfred.resource_rollback import IncompleteRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     failure = RuntimeError("sink constructor refused before ownership transfer")
     cleanup_failure = RuntimeError("trace root close failed")
@@ -534,7 +534,7 @@ def test_dashboard_database_process_control_rolls_back_prior_resources(
     )
     from agent_alfred.wiring import build_dashboard
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = SystemExit(79)
     state_dir = tmp_path / "state"
@@ -577,7 +577,7 @@ def test_dashboard_close_resumes_database_inner_rollback_owner(
     )
     from agent_alfred.wiring import build_dashboard
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = SystemExit(81)
     close_calls = 0
@@ -784,7 +784,7 @@ def test_dashboard_captures_rollback_owners_from_both_exception_branches(
     )
     from agent_alfred.resource_rollback import ResumableRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
 
     class RefusingDescriptor:
@@ -861,7 +861,7 @@ def test_dashboard_nested_rollback_continues_independent_owner_and_exposes_slot(
         RollbackSlot,
     )
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = KeyboardInterrupt()
 
@@ -1121,7 +1121,7 @@ def test_dashboard_shared_sibling_cleanup_advances_real_fd_once_per_close(
     )
     from agent_alfred.resource_rollback import ResumableRollback, RollbackSlot
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
 
     class SharedDescriptor:
@@ -1475,7 +1475,7 @@ def test_dashboard_does_not_restore_completed_shared_fd_handle(
         RollbackSlot,
     )
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     business = RuntimeError("original FD business cause")
     control = KeyboardInterrupt()
@@ -1741,7 +1741,7 @@ def test_dashboard_resumes_typed_construction_owner_and_restores_cause(
     from agent_alfred.gateway.web.lifecycle import DESCRIPTOR_NAME
     from agent_alfred.resource_rollback import IncompleteRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     sentinel = LookupError("original construction cause")
     failure = ValueError("host assembly failed")
@@ -2332,7 +2332,7 @@ def test_dashboard_assembly_cleanup_process_control_keeps_owner_reachable(
     )
     from agent_alfred.resource_rollback import IncompleteRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = KeyboardInterrupt()
     business_failure = RuntimeError("assembly failed")
@@ -3984,7 +3984,7 @@ def test_dashboard_assemble_return_edge_keeps_host_and_broker_owned(
         free_loopback_port,
     )
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = SystemExit("assembled runtime returned to nobody")
     dashboard = wiring_module.build_dashboard(
@@ -4075,7 +4075,7 @@ def test_dashboard_owns_the_assembled_pair_before_construction_retires(
     )
     from agent_alfred.gateway.web.server import DashboardRuntime
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     control = SystemExit("construction owner retired before the runtime owned")
     code = DashboardRuntime._start_locked.__code__
@@ -4227,7 +4227,7 @@ def test_dashboard_database_return_edge_is_owned_before_the_runtime_store(
     # ``ThreadingHTTPServer`` resolves its server name on first construction;
     # macOS keeps that resolver channel process-wide. Warm that unrelated
     # one-time descriptor before measuring the construction rollback.
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     connections = []
     closes: list[int] = []
