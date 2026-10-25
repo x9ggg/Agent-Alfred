@@ -224,7 +224,7 @@ def test_dashboard_rejects_state_root_owner_or_type_drift_after_fchmod(
     from agent_alfred import managed_state as managed_module
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     real_fstat = managed_module._managed_fstat
     root_checks = 0
@@ -352,7 +352,7 @@ def test_dashboard_public_entry_rejects_invalid_managed_object_matrix(
     """State root, lock and descriptor types are proved at the real start seam."""
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state = tmp_path / f"state-{role}-{kind}"
     outside = tmp_path / f"outside-{role}-{kind}"
@@ -391,7 +391,7 @@ def test_dashboard_public_entry_rejects_child_owner_drift_after_fchmod(
     from agent_alfred import managed_state as managed_module
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     real_fstat = managed_module._managed_fstat
     checks = 0
@@ -732,7 +732,7 @@ def test_dashboard_normalizes_a_vanished_post_open_lock_name(
         return fd
 
     monkeypatch.setattr(managed_module.os, "open", open_then_remove)
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     dashboard = build_dashboard(
         state_dir=tmp_path / "state",
@@ -850,7 +850,7 @@ def test_process_lock_control_exit_releases_the_unpublished_flock(
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
     from agent_alfred.managed_state import ManagedFileLease
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     real_duplicate = ManagedFileLease.duplicate_fd
     duplicate_fd: int | None = None
@@ -1103,7 +1103,7 @@ def test_dashboard_releases_post_flock_duplicate_when_identity_recheck_fails(
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
     from agent_alfred.managed_state import ManagedFileLease
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     failure: BaseException = (
         KeyboardInterrupt()
@@ -1158,7 +1158,7 @@ def test_dashboard_lock_rollback_never_closes_a_reused_duplicate(
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
     from agent_alfred.managed_state import ManagedFileLease
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     failure = ManagedPathSecurityError(
         reason="identity_changed",
@@ -1228,7 +1228,7 @@ def test_dashboard_rechecks_lock_identity_after_writing_diagnostic(
     """The held flock is fenced again immediately before publication."""
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state_dir = tmp_path / "state"
     port = free_loopback_port()
@@ -1281,7 +1281,7 @@ def test_dashboard_requires_a_complete_pid_diagnostic_before_publishing_lock(
     """The public start boundary never accepts a partial lock diagnostic."""
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state = tmp_path / f"state-pid-{write_result}"
     failure = OSError(errno.EIO, "second pid write failed")
@@ -1354,7 +1354,7 @@ def test_dashboard_descriptor_failure_unlinks_temp_after_uncertain_close(
     from agent_alfred import managed_state as managed_module
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state = tmp_path / f"state-{operation}"
     temporary_fd: int | None = None
@@ -1439,7 +1439,7 @@ def test_dashboard_never_publishes_descriptor_before_temp_cleanup_finishes(
     from agent_alfred import managed_state as managed_module
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state = tmp_path / f"state-{close_mode}"
     failure = RuntimeError(f"temporary close {close_mode}")
@@ -1499,7 +1499,7 @@ def test_dashboard_owns_an_uncertain_descriptor_replace_result(
     from agent_alfred import managed_state as managed_module
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     state = tmp_path / f"state-{failure_kind}"
     failure: BaseException = (
@@ -1641,7 +1641,7 @@ def test_dashboard_releases_a_factory_owned_lock_after_acquire_failure(
 ) -> None:
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     captured = []
     failure = RuntimeError("acquire failed after consuming lease")
@@ -1727,7 +1727,7 @@ def test_state_root_identity_stat_permission_denial_is_typed_and_retryable(
             raise OSError(failure_errno, os.strerror(failure_errno))
         return real_stat(path, *args, **kwargs)
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     monkeypatch.setattr("agent_alfred.managed_state.os.stat", refuse)
     dashboard = build_dashboard(
@@ -1776,7 +1776,7 @@ def test_process_lock_dup_permission_denial_is_typed_and_retryable(
             raise OSError(failure_errno, os.strerror(failure_errno))
         return real_dup(fd)
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     monkeypatch.setattr("agent_alfred.gateway.web.lifecycle.os.dup", refuse)
     dashboard = build_dashboard(
@@ -2096,7 +2096,7 @@ def test_dashboard_bind_failure_retains_business_error_during_lock_cleanup(
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
     from agent_alfred.resource_rollback import IncompleteRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     port = free_loopback_port()
     squatter = socket.socket()
@@ -2150,7 +2150,7 @@ def test_dashboard_bind_failure_normalizes_lock_cleanup_outcomes(
     from agent_alfred.evals.deterministic._trace_test_helpers import _open_fd_count
     from agent_alfred.resource_rollback import IncompleteRollback
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     port = free_loopback_port()
     squatter = socket.socket()
