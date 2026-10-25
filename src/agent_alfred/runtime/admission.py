@@ -17,6 +17,7 @@ before anything answers 503) are structural, not conventions.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import uuid
@@ -199,6 +200,7 @@ class AdmissionCoordinator(Protocol):
         summary: ActiveRunSummary,
         *,
         wait_for_result: bool,
+        captured_generation: int | None = None,
     ) -> tuple[ReserveKind, RuntimeSnapshot]:
         """Reserve the lease and publish the busy card, or say why neither
         happened. The two answers are one atomic step: a refused submit
@@ -264,12 +266,14 @@ class RunAdmission:
         bind_run: Callable[[sqlite3.Connection, WorkItem], None] | None = None,
         capture_aggregation=None,
         _run_id_factory=None,
+        capture_config=None,
     ):
         self._clock = clock
         self._settings = settings
         self._redactor = redactor
         self._factory = factory
         self._snapshot_provider = snapshot_provider
+        self._capture_config = capture_config or snapshot_provider.capture
         self._database = database
         self._coordinator = coordinator
         self._bind_run = bind_run
@@ -325,13 +329,13 @@ class RunAdmission:
             return SubmitResult(kind="invalid_probe_target")
         try:
             if request.purpose == "inference_probe":
-                captured = self._snapshot_provider.capture(
+                captured = self._capture_config(
                     stream=request.stream,
                     endpoint_id=request.endpoint_id,
                     model_id=request.model_id,
                 )
             else:
-                captured = self._snapshot_provider.capture(stream=request.stream)
+                captured = self._capture_config(stream=request.stream)
             if request.purpose == "consolidation":
                 captured = replace(
                     captured,
@@ -369,10 +373,29 @@ class RunAdmission:
         stage: _AdmissionStage = "reserving"
         item: WorkItem | None = None
         try:
+            from agent_alfred.endpoint_resolution import public_endpoint_bindings
+
+            bindings = public_endpoint_bindings(captured)
+            try:
+                encoded_bindings = (
+                    None if bindings is None else json.dumps(
+                        self._redactor.redact_jsonable(bindings), ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                )
+            except Exception:
+                # Nothing is reserved yet. A binding that cannot be safely
+                # persisted cannot become an executable accepted Run.
+                return SubmitResult(kind="admission_failed")
+            generation = getattr(captured, "admission_generation", None)
+            reserve_options = (
+                {} if generation is None else {"captured_generation": generation}
+            )
             kind, snapshot = self._coordinator.admission_reserve(
                 run_id,
                 summary,
                 wait_for_result=request.wait_for_result,
+                **reserve_options,
             )
             if kind != "reserved":
                 # Refused before the lease: the snapshot that came back already
@@ -415,6 +438,10 @@ class RunAdmission:
                     entry_surface_id=request.entry_surface_id,
                     prompt_preview=summary.prompt_preview,
                 )
+                if encoded_bindings is not None:
+                    schema.bind_run_endpoints(
+                        conn, run_id=run_id, endpoint_bindings=encoded_bindings
+                    )
                 if self._bind_run is not None:
                     self._bind_run(conn, item)
                 conn.commit()

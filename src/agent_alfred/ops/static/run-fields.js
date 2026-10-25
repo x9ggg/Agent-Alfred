@@ -211,8 +211,39 @@ export function runSummary(run, evidence) {
   context.className = "run-summary-context";
   context.append(node("summary", "运行摘要明细"));
   if (fields) context.append(fields);
-  row.replaceChildren(lead, identity, context);
+  row.replaceChildren(lead, identity, endpointBindings(evidence), context);
   return row;
+}
+
+/** @param {Wire|null} evidence */
+function endpointBindings(evidence) {
+  const section = node("section");
+  section.className = "run-endpoint-bindings sy-row-meta";
+  section.append(node("h3", "捕获的模型配置"));
+  if (evidence?.endpoint_bindings_status !== "available") {
+    section.append(node("p", evidence?.endpoint_bindings_status === "unavailable"
+      ? "端点来源不可读取 · unavailable"
+      : "端点来源未知 · unknown"));
+    return section;
+  }
+  section.append(node("p", "配置绑定只证明捕获了配置；实际调用以 Attempt 为准。"));
+  for (const [role, label] of [["primary", "主模型"], ["retrieval_gate", "辅助小模型"]]) {
+    const binding = evidence.endpoint_bindings?.[role];
+    if (!binding) {
+      section.append(node("p", `${label}：来源未知`));
+      continue;
+    }
+    const source = binding.base_url_source,
+      addressSource = source?.mode === "environment"
+        ? `环境变量 ${source.variable}` : "直接地址",
+      origin = binding.origin === "custom" ? "自定义" : "内置";
+    section.append(
+      node("p", `${label}：${binding.display_name} · ${origin} · ${binding.endpoint_id} / ${binding.model_id}`),
+      node("p", `${binding.wire_style} · 定义版本 ${binding.endpoint_revision} · 有效代次 ${binding.effective_generation}`),
+      node("p", `${addressSource}：${binding.base_url || "未配置"} · ${binding.authentication_mode === "none" ? "无需密钥" : "环境密钥"}`),
+    );
+  }
+  return section;
 }
 
 export const RUN_COLUMNS = [

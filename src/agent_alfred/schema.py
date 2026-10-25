@@ -48,6 +48,7 @@ from ._schema.pruning import (
 )
 from ._schema.run_records import (
     allocate_activity_revision,
+    bind_run_endpoints,
     insert_accepted_run,
     insert_session,
     update_run_phase,
@@ -86,6 +87,7 @@ __all__ = [
     "SOURCES",
     "SchemaVersionError",
     "allocate_activity_revision",
+    "bind_run_endpoints",
     "configure_connection",
     "insert_accepted_run",
     "insert_session",

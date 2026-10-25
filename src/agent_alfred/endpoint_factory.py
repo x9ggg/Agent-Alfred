@@ -1,8 +1,10 @@
 """Table-driven assembly of the two supported wire codecs."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
-from agent_alfred.endpoints import ModelRoute, list_endpoints, resolve_model
+from agent_alfred.endpoint_resolution import EndpointRegistry
+from agent_alfred.endpoints import ModelRoute, resolve_model
 from agent_alfred.model import EndpointUnconfigured, ModelRef, ModelUnsupported
 from agent_alfred.request_headers import opencode_headers
 from agent_alfred.resource_rollback import ResumableRollback
@@ -64,7 +66,8 @@ class EndpointClientFactory:
         max_retries=1,
     ):
         self._clock = clock
-        self._endpoints = list_endpoints() if endpoints is None else tuple(endpoints)
+        self.endpoint_registry = EndpointRegistry(endpoints)
+        self._endpoints = self.endpoint_registry.rows()
         self.support_overrides = support_overrides or SupportOverrides()
         self._http_client = http_client
         self._max_retries = max_retries
@@ -91,17 +94,15 @@ class EndpointClientFactory:
         self._pool.close()
 
     def _route(self, snapshot):
-        endpoint = next(
-            (row for row in self._endpoints if row.endpoint_id == snapshot.endpoint_id),
-            None,
-        )
-        if endpoint is None:
+        binding = snapshot.primary_binding
+        if binding is None or binding.endpoint_id != snapshot.endpoint_id:
             raise EndpointUnconfigured("endpoint_unconfigured")
+        endpoint = binding.endpoint
         support = resolve_model(
             snapshot.endpoint_id,
             snapshot.model_id,
             wire_style_override=snapshot.wire_style,
-            endpoints=self._endpoints,
+            endpoints=(endpoint,),
             overrides=self.support_overrides,
         )
         if support.support == "unsupported" or support.wire_style not in (
@@ -125,7 +126,9 @@ class EndpointClientFactory:
 
         endpoint, route = self._route(snapshot)
         options = dict(
-            base_url=endpoint.base_url, api_key=snapshot.api_key, max_retries=0
+            base_url=endpoint.base_url,
+            api_key=snapshot.primary_binding.api_key,
+            max_retries=0,
         )
         if self._http_client is not None:
             options["http_client"] = self._http_client
@@ -166,6 +169,21 @@ class EndpointClientFactory:
 
     def create(self, snapshot):
         if not snapshot.api_key or not snapshot.api_key.strip():
+            raise EndpointUnconfigured("endpoint_unconfigured")
+        if snapshot.primary_binding is None:
+            # Compatibility for callers supplying a manually built snapshot.
+            # Freeze once at factory creation; transport construction never
+            # performs another lookup against mutable current definitions.
+            endpoint = next(
+                (row for row in self.endpoint_registry.rows()
+                 if row.endpoint_id == snapshot.endpoint_id), None,
+            )
+            if endpoint is None:
+                raise EndpointUnconfigured("endpoint_unconfigured")
+            snapshot = replace(snapshot, primary_binding=self.endpoint_registry.resolve(
+                snapshot.endpoint_id, {endpoint.api_key_env: snapshot.api_key}
+            ))
+        if snapshot.primary_binding.api_key != snapshot.api_key:
             raise EndpointUnconfigured("endpoint_unconfigured")
         endpoint, route = self._route(snapshot)
         if route.style == "openai":

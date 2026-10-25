@@ -21,7 +21,7 @@ def test_ce04_registry_is_captured_once_and_next_call_uses_replacement(monkeypat
         markers.append("B")
         conn.execute("CREATE TABLE replacement (value TEXT)")
 
-    registry_b = (*original, schema.Migration(20, replacement, ("replacement",)))
+    registry_b = (*original, schema.Migration(21, replacement, ("replacement",)))
 
     def switch(conn):
         markers.append("A20")
@@ -34,8 +34,8 @@ def test_ce04_registry_is_captured_once_and_next_call_uses_replacement(monkeypat
 
     registry_a = (
         *original,
-        schema.Migration(20, switch, ("captured",)),
-        schema.Migration(21, tail, ()),
+        schema.Migration(21, switch, ("captured",)),
+        schema.Migration(22, tail, ()),
     )
     monkeypatch.setattr(schema, "MIGRATIONS", registry_a)
     with sqlite3.connect(":memory:") as conn:
@@ -50,7 +50,7 @@ def test_ce04_registry_is_captured_once_and_next_call_uses_replacement(monkeypat
         assert _rows(conn, "captured") == [("tail ran",)]
         assert conn.execute(
             "SELECT max(version) FROM schema_migrations"
-        ).fetchone() == (21,)
+        ).fetchone() == (22,)
     conn.close()
     with sqlite3.connect(":memory:") as conn:
         schema.migrate(conn)
@@ -58,10 +58,10 @@ def test_ce04_registry_is_captured_once_and_next_call_uses_replacement(monkeypat
         assert _rows(conn, "replacement") == []
         assert conn.execute(
             "SELECT max(version) FROM schema_migrations"
-        ).fetchone() == (20,)
+        ).fetchone() == (21,)
     conn.close()
     assert schema.MIGRATION_VERSIONS is versions
-    assert schema.LATEST_MIGRATION_VERSION == 19
+    assert schema.LATEST_MIGRATION_VERSION == 20
 
 
 
@@ -104,7 +104,7 @@ def test_ce07_rejected_databases_retain_all_schema_rows_and_ledger(initial):
             "empty-ledger": [],
             "gap": [1, 3],
             "illegal": [0],
-            "future": list(range(1, 21)),
+            "future": list(range(1, 22)),
         }[initial]
         conn.executemany(
             "INSERT INTO schema_migrations VALUES (?, 'original timestamp')",
@@ -146,7 +146,7 @@ def test_ce02_control_failure_rolls_back_only_pending_migrations(
         "MIGRATIONS",
         (
             *schema.MIGRATIONS,
-            schema.Migration(20, fail, ("partial", "partial_idx")),
+            schema.Migration(21, fail, ("partial", "partial_idx")),
         ),
     )
     with pytest.raises(KeyboardInterrupt) as raised:

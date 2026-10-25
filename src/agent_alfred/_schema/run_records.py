@@ -79,6 +79,19 @@ def insert_accepted_run(
     return revision
 
 
+def bind_run_endpoints(
+    conn: sqlite3.Connection, *, run_id: str, endpoint_bindings: str,
+) -> None:
+    """Bind an accepted Run inside its caller's original admission transaction."""
+    updated = conn.execute(
+        "UPDATE runs SET endpoint_bindings=? "
+        "WHERE run_id=? AND phase='accepted' AND endpoint_bindings IS NULL",
+        (endpoint_bindings, run_id),
+    ).rowcount
+    if updated != 1:
+        raise RunPhaseError("endpoint binding requires one unbound accepted Run")
+
+
 def _check_transition(
     *, from_phase: RunPhase, to_phase: RunPhase, outcome: RunOutcome | None
 ) -> None:

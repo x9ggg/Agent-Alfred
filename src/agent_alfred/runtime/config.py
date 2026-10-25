@@ -7,7 +7,8 @@ import threading
 from collections.abc import Mapping
 from typing import Protocol
 
-from agent_alfred.endpoints import list_endpoints, resolve_model
+from agent_alfred.endpoint_resolution import EndpointRegistry
+from agent_alfred.endpoints import resolve_model
 from agent_alfred.model import ClientSnapshot, ModelAssignment, ModelRef
 from agent_alfred.runtime.model_settings import (
     ModelSettingsError,
@@ -33,7 +34,12 @@ class ConfigSnapshotProvider(Protocol):
     ) -> ClientSnapshot: ...
 
 
-class MutableAssignmentProvider:
+class _EndpointProvider:
+    def bind_endpoint_registry(self, registry: EndpointRegistry) -> None:
+        self._endpoint_registry = registry
+
+
+class MutableAssignmentProvider(_EndpointProvider):
     """Explicit assignments + version. Tests and Host inject this seam."""
 
     def __init__(
@@ -54,6 +60,7 @@ class MutableAssignmentProvider:
         self._api_key = api_key
         self._settings = settings or Settings()
         self._version = 1
+        self._endpoint_registry = EndpointRegistry()
 
     def capture(
         self,
@@ -72,6 +79,7 @@ class MutableAssignmentProvider:
                 retrieval_gate_api_key=self._api_key,
                 stream=stream,
                 settings=self._settings,
+                endpoint_registry=self._endpoint_registry,
             )
 
     def rotate_key(self, api_key: str | None) -> None:
@@ -99,7 +107,7 @@ class MutableAssignmentProvider:
             self._version += 1
 
 
-class SettingsBackedSnapshotProvider:
+class SettingsBackedSnapshotProvider(_EndpointProvider):
     """Reads current Settings + credentials. Version bumps when they change.
 
     This is the production seam until an assignment store exists. It does
@@ -117,6 +125,7 @@ class SettingsBackedSnapshotProvider:
         self._lock = threading.Lock()
         self._version = 0
         self._last_fingerprint: object = object()
+        self._endpoint_registry = EndpointRegistry()
 
     def capture(
         self,
@@ -152,6 +161,7 @@ class SettingsBackedSnapshotProvider:
             api_key=key,
             stream=stream,
             settings=self._settings,
+            endpoint_registry=self._endpoint_registry,
         )
 
 
@@ -164,7 +174,31 @@ def _snapshot(
     stream: bool,
     settings: Settings,
     retrieval_gate_api_key: str | None = None,
+    endpoint_registry: EndpointRegistry | None = None,
+    primary_binding=None,
+    retrieval_gate_binding=None,
 ) -> ClientSnapshot:
+    registry = endpoint_registry or EndpointRegistry()
+
+    def binding(assignment, key):
+        endpoint = next(
+            (row for row in registry.rows()
+             if row.endpoint_id == assignment.endpoint_id),
+            None,
+        )
+        environment = (
+            {endpoint.api_key_env: key}
+            if endpoint is not None and key is not None else {}
+        )
+        return registry.resolve(assignment.endpoint_id, environment)
+
+    if primary_binding is None:
+        primary_binding = binding(primary, api_key)
+    if retrieval_gate_binding is None:
+        retrieval_gate_binding = (
+            primary_binding if retrieval_gate is None
+            else binding(retrieval_gate, retrieval_gate_api_key)
+        )
     return ClientSnapshot(
         config_version=version,
         primary=primary,
@@ -175,6 +209,8 @@ def _snapshot(
         overall_deadline_s=settings.overall_deadline_s,
         per_attempt_timeout_s=settings.per_attempt_timeout_s,
         retrieval_gate_api_key=retrieval_gate_api_key,
+        primary_binding=primary_binding,
+        retrieval_gate_binding=retrieval_gate_binding,
     )
 
 
@@ -188,27 +224,34 @@ def _read_key(
     return raw
 
 
-def _style_for(ref: ModelRef, snapshot: ModelSettingsSnapshot) -> str:
+def _style_for(ref: ModelRef, snapshot: ModelSettingsSnapshot, endpoints=None) -> str:
     pin = snapshot.pin(ref.endpoint_id, ref.model_id)
     override = None if pin is None else pin.wire_style_override
     support = resolve_model(
-        ref.endpoint_id, ref.model_id, wire_style_override=override
+        ref.endpoint_id, ref.model_id, wire_style_override=override,
+        endpoints=endpoints,
     )
     return support.wire_style or DEFAULT_WIRE_STYLE
 
 
-def _assignment_for(ref: ModelRef, snapshot: ModelSettingsSnapshot) -> ModelAssignment:
+def _assignment_for(
+    ref: ModelRef, snapshot: ModelSettingsSnapshot, endpoints=None,
+) -> ModelAssignment:
     return ModelAssignment(
         endpoint_id=ref.endpoint_id,
         model_id=ref.model_id,
-        wire_style=_style_for(ref, snapshot),
+        wire_style=_style_for(ref, snapshot, endpoints),
     )
 
 
-def _key_for(endpoint_id: str, environ: Mapping[str, str] | None) -> str | None:
+def _key_for(
+    endpoint_id: str, environ: Mapping[str, str] | None, *, endpoints=None,
+) -> str | None:
     env = os.environ if environ is None else environ
     endpoint = next(
-        (row for row in list_endpoints() if row.endpoint_id == endpoint_id),
+        (row for row in (
+            EndpointRegistry().rows() if endpoints is None else endpoints
+        ) if row.endpoint_id == endpoint_id),
         None,
     )
     name = endpoint.api_key_env if endpoint is not None else None
@@ -220,7 +263,7 @@ def _key_for(endpoint_id: str, environ: Mapping[str, str] | None) -> str | None:
     return raw
 
 
-class StoreBackedSnapshotProvider:
+class StoreBackedSnapshotProvider(_EndpointProvider):
     """Admission capture from the Host-exclusive ModelSettingsStore."""
 
     def __init__(
@@ -236,6 +279,7 @@ class StoreBackedSnapshotProvider:
         self._lock = threading.Lock()
         self._version = 0
         self._last_fingerprint: object = object()
+        self._endpoint_registry = EndpointRegistry()
 
     def capture(
         self,
@@ -247,10 +291,11 @@ class StoreBackedSnapshotProvider:
         snapshot = self._store.snapshot()
         if snapshot.status != "ok":
             raise ModelSettingsError(snapshot.status)
-        primary = _assignment_for(snapshot.assignments.primary, snapshot)
+        endpoints = self._endpoint_registry.rows(snapshot)
+        primary = _assignment_for(snapshot.assignments.primary, snapshot, endpoints)
         gate_ref = snapshot.assignments.retrieval_gate
         retrieval_gate = (
-            None if gate_ref is None else _assignment_for(gate_ref, snapshot)
+            None if gate_ref is None else _assignment_for(gate_ref, snapshot, endpoints)
         )
         invoked = primary
         if endpoint_id is not None or model_id is not None:
@@ -262,11 +307,19 @@ class StoreBackedSnapshotProvider:
                 assigned.add(snapshot.assignments.retrieval_gate)
             if target not in assigned or snapshot.pin(endpoint_id, model_id) is None:
                 raise InvalidProbeTarget
-            invoked = _assignment_for(target, snapshot)
-        key = _key_for(invoked.endpoint_id, self._environ)
-        gate_key = None if retrieval_gate is None else _key_for(
-            retrieval_gate.endpoint_id, self._environ
+            invoked = _assignment_for(target, snapshot, endpoints)
+        environment = os.environ if self._environ is None else self._environ
+        primary_binding = self._endpoint_registry.resolve(
+            invoked.endpoint_id, environment, settings_snapshot=snapshot
         )
+        gate_binding = (
+            primary_binding if retrieval_gate is None
+            else self._endpoint_registry.resolve(
+                retrieval_gate.endpoint_id, environment, settings_snapshot=snapshot
+            )
+        )
+        key = None if primary_binding is None else primary_binding.api_key
+        gate_key = None if gate_binding is None else gate_binding.api_key
         fingerprint = (
             snapshot.revision,
             snapshot.status,
@@ -274,6 +327,8 @@ class StoreBackedSnapshotProvider:
             retrieval_gate,
             gate_key,
             key,
+            None if primary_binding is None else primary_binding.effective_generation,
+            None if gate_binding is None else gate_binding.effective_generation,
             self._settings.stream_fallback,
             self._settings.overall_deadline_s,
             self._settings.per_attempt_timeout_s,
@@ -291,6 +346,9 @@ class StoreBackedSnapshotProvider:
             api_key=key,
             stream=stream,
             settings=self._settings,
+            endpoint_registry=self._endpoint_registry,
+            primary_binding=primary_binding,
+            retrieval_gate_binding=gate_binding,
         )
 
     def bind_environ(self, environ: Mapping[str, str] | None) -> None:

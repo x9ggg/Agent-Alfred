@@ -92,6 +92,8 @@ class SupportRecorder:
             snapshot.endpoint_id,
             snapshot.model_id,
             wire_style_override=snapshot.wire_style,
+            endpoints=(snapshot.primary_binding.endpoint,)
+            if snapshot.primary_binding is not None else None,
         )
         if support.support == "unsupported":
             return

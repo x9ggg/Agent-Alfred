@@ -442,6 +442,19 @@ class RuntimeHost:
         self._model_settings = model_settings
         self._credentials = credentials
         self._configuration_lock = threading.RLock()
+        self._model_configuration_generation = 0
+        from agent_alfred.endpoint_resolution import EndpointRegistry
+
+        self._endpoint_registry = (
+            getattr(factory, "endpoint_registry", None) or EndpointRegistry(
+                getattr(factory, "_endpoints", None)
+            )
+        )
+        bind_endpoints = getattr(
+            self._snapshot_provider, "bind_endpoint_registry", None
+        )
+        if callable(bind_endpoints):
+            bind_endpoints(self._endpoint_registry)
         self._connections_revision = 0
         self._connections_snapshot = None
         self._integration_application = "applied"
@@ -466,6 +479,7 @@ class RuntimeHost:
             redactor=self._redactor,
             factory=factory,
             snapshot_provider=self._snapshot_provider,
+            capture_config=self._capture_model_configuration,
             database=self._store,
             coordinator=self,
             bind_run=self._bind_consolidation_retry,
@@ -1084,9 +1098,16 @@ class RuntimeHost:
         expected_revision: int,
         transform,
     ) -> ModelSettingsSnapshot:
+        with self._configuration_lock:
+            return self._mutate_model_settings(expected_revision, transform)
+
+    def _mutate_model_settings(self, expected_revision, transform):
         if self._model_settings is None:
             raise RuntimeError("model settings store is not attached")
         previous = self._model_settings.snapshot()
+        # Retire captures that overlap even a failed/rolled-back application.
+        # Otherwise a capture could retain a transient candidate environment.
+        self._model_configuration_generation += 1
         result = self._model_settings.mutate(expected_revision, transform)
         invalidate = getattr(self._factory, "invalidate_endpoint", None)
         if callable(invalidate):
@@ -1107,6 +1128,7 @@ class RuntimeHost:
 
         from agent_alfred.connections import merge_credentials
 
+        self._model_configuration_generation += 1
         old_overlay = dict(self._credentials._overlay)
         old_values = self._credentials.values()
         old_integration_state = self._integrations.checkpoint()
@@ -1414,6 +1436,7 @@ class RuntimeHost:
                     slot=body.get("slot") or "primary",
                     endpoint_id=endpoint_id,
                     model_id=model_id,
+                    endpoints=self._endpoint_rows(),
                 )
             raise ModelSettingsError("settings_invalid")
 
@@ -1479,12 +1502,10 @@ class RuntimeHost:
         )
 
     def _endpoint_rows(self):
-        from agent_alfred.endpoints import list_endpoints
-
-        rows = getattr(self._factory, "_endpoints", None)
-        if rows is not None:
-            return tuple(rows)
-        return list_endpoints()
+        snapshot = (
+            None if self._model_settings is None else self._model_settings.snapshot()
+        )
+        return self._endpoint_registry.rows(snapshot)
 
     def _credential_env(self) -> dict[str, str]:
         import os
@@ -1499,7 +1520,9 @@ class RuntimeHost:
     def _key_for(self, endpoint_id: str) -> str | None:
         from agent_alfred.runtime.config import _key_for
 
-        return _key_for(endpoint_id, self._credential_env())
+        return _key_for(
+            endpoint_id, self._credential_env(), endpoints=self._endpoint_rows()
+        )
 
     def _catalog_scheduler(self):
         if getattr(self, "_catalog_scheduler_obj", None) is None:
@@ -1576,6 +1599,7 @@ class RuntimeHost:
         summary: ActiveRunSummary,
         *,
         wait_for_result: bool,
+        captured_generation: int | None = None,
     ) -> tuple[ReserveKind, RuntimeSnapshot]:
         """Atomically decide 409/503/reserve -- and, on reserve, publish
         the busy card in the same critical section.
@@ -1599,11 +1623,19 @@ class RuntimeHost:
         # its Run in the pending set before close() can observe that set and
         # publish the stop fact. Lock order is _lock -> _lifecycle, never the
         # reverse; no path takes _lifecycle and then _lock.
-        with self._lock:
+        # Keep the existing global order: admission lock, then configuration.
+        # Capture releases the latter before reserve; this token closes that
+        # window without holding either lock across model or catalog I/O.
+        with self._lock, self._configuration_lock:
             snap = self._states.get()
             refusal = self._admission_refusal_locked()
             if refusal is not None:
                 return refusal, snap
+            if (
+                captured_generation is not None
+                and captured_generation != self._model_configuration_generation
+            ):
+                return "admission_failed", snap
             self._coord = "accepted"
             self._pending_handoff.add(run_id)
             self._queue.reserve(run_id)
@@ -2621,6 +2653,15 @@ class RuntimeHost:
                 aggregation=request,
             )
         )
+
+    def _capture_model_configuration(self, **options):
+        with self._configuration_lock:
+            generation = self._model_configuration_generation
+        # A slow injected/local capture cannot queue another submission. A
+        # configuration mutation overlapping this work retires its token even
+        # when that mutation later rolls back; reserve rechecks under both locks.
+        captured = self._snapshot_provider.capture(**options)
+        return replace(captured, admission_generation=generation)
 
     def submit(self, request: SubmitRequest) -> SubmitResult:
         return self._admission.submit(request)

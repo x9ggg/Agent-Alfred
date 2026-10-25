@@ -27,7 +27,8 @@ def read_evidence(
 ) -> dict | None:
     with store.reading() as conn:
         row = conn.execute(
-            "SELECT phase, telemetry FROM runs WHERE run_id = ?", (run_id,)
+            "SELECT phase, telemetry, endpoint_bindings FROM runs WHERE run_id = ?",
+            (run_id,),
         ).fetchone()
         if row is None:
             return None
@@ -111,6 +112,7 @@ def read_evidence(
             or event["envelope"]["attempt_id"] in actual
         ]
     models = _attempt_models(safe_events)
+    bindings, bindings_status = _endpoint_bindings(row[2])
     try:
         projected = redactor.redact_jsonable(
             {
@@ -118,6 +120,8 @@ def read_evidence(
                 "trace_status": status,
                 "trace_incomplete": telemetry.get("trace_incomplete"),
                 "recording_state": metadata["recording_state"],
+                "endpoint_bindings": bindings,
+                "endpoint_bindings_status": bindings_status,
                 "events": safe_events,
                 "memory": telemetry.get("memory", {
                     "gate_state": "legacy_unknown", "gate": None, "input_attempts": []
@@ -142,11 +146,63 @@ def read_evidence(
             "trace_status": "unavailable",
             "trace_incomplete": None,
             "recording_state": None,
+            "endpoint_bindings": None,
+            "endpoint_bindings_status": "unavailable",
             "events": [],
             "attempts": [],
             "support_overrides": [],
         }
     return projected
+
+
+def _endpoint_bindings(raw):
+    if raw is None:
+        return None, "unknown"
+    try:
+        value = json.loads(raw)
+        if (
+            not isinstance(value, dict)
+            or type(value.get("schema_version")) is not int
+            or value["schema_version"] != 1
+        ):
+            return None, "unavailable"
+        fields = {
+            "role", "model_id", "wire_style", "origin", "endpoint_id",
+            "display_name", "endpoint_revision", "base_url", "base_url_source",
+            "authentication_mode", "effective_generation",
+        }
+        projected = {"schema_version": 1}
+        for role in ("primary", "retrieval_gate"):
+            binding = value.get(role)
+            if binding is None:
+                projected[role] = None
+                continue
+            if (
+                not isinstance(binding, dict)
+                or binding.get("role") != role
+                or not fields.issubset(binding)
+                or binding.get("origin") not in ("builtin", "custom")
+                or type(binding.get("endpoint_revision")) is not int
+                or binding["endpoint_revision"] < 0
+                or binding.get("authentication_mode") not in ("environment", "none")
+                or not isinstance(binding.get("base_url_source"), dict)
+                or binding["base_url_source"].get("mode")
+                not in ("literal", "environment")
+                or any(type(binding.get(name)) is not str or not binding[name]
+                       for name in (
+                           "model_id", "wire_style", "endpoint_id",
+                           "display_name", "effective_generation",
+                       ))
+                or binding.get("base_url") is not None
+                and type(binding["base_url"]) is not str
+            ):
+                return None, "unavailable"
+            projected[role] = {name: binding[name] for name in fields}
+        if all(projected[role] is None for role in ("primary", "retrieval_gate")):
+            return None, "unknown"
+        return projected, "available"
+    except (ValueError, TypeError):
+        return None, "unavailable"
 
 
 def _read_trace(root: Path, run_id: str, *, detailed=False) -> tuple[str, list]:
