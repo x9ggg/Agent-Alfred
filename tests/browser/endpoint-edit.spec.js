@@ -75,7 +75,7 @@ test('two tab conflicts require a fresh applicable comparison and retain the fro
   try {
     const {form,endpoint_id}=await setup(page,server);
     const old=await (await page.request.get(server.origin+'/api/connections')).json();
-    let mode='stale';
+    let mode='current';
     await other.route('**/api/connections',async route=>{
       if(mode==='current')return route.continue();
       await route.fulfill({status:mode==='failure'?503:200,contentType:'application/json',body:JSON.stringify(mode==='failure'?{code:'connections_unavailable'}:old)});
@@ -85,12 +85,23 @@ test('two tab conflicts require a fresh applicable comparison and retain the fro
     const draft=other.getByRole('region',{name:'编辑自定义端点',exact:true});
     await draft.getByRole('textbox',{name:'端点显示名',exact:true}).fill('保留的冻结修改');
     await form.getByRole('textbox',{name:'端点显示名',exact:true}).fill('另一标签页已保存');
+    await form.getByRole('textbox',{name:'Base URL',exact:true}).fill('https://second.invalid/v1');
     await form.getByRole('button',{name:'保存端点修改',exact:true}).click();
     await expect(form.getByRole('status')).toContainText('已确认保存');
+    await other.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(draft).toContainText('当前设置版本 2');
+    await expect(draft.getByRole('textbox',{name:'Base URL',exact:true})).toHaveValue('https://first.example/v1');
+    await other.reload();
+    await expect(draft.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('保留的冻结修改');
     const posts=[];
     await other.route('**/api/connections/endpoints',async route=>{posts.push(route.request().postDataJSON());await route.continue();});
     await draft.getByRole('button',{name:'保存端点修改',exact:true}).click();
     await expect(draft.getByRole('status')).toContainText('版本冲突');
+    expect(posts[0].expected_revision).toBe(1);
+    const retained=await(await page.request.get(server.origin+'/api/connections')).json();
+    expect(retained.settings_revision).toBe(2);
+    expect(retained.endpoints.find(row=>row.endpoint_id===endpoint_id).definition.base_url_source.url).toBe('https://second.invalid/v1');
+    mode='stale';
     await draft.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
     await expect(draft.getByRole('button',{name:'重试冻结的修改',exact:true})).toBeDisabled();
     mode='failure';
@@ -101,13 +112,49 @@ test('two tab conflicts require a fresh applicable comparison and retain the fro
     mode='current';
     await draft.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
     await expect(draft.getByRole('button',{name:'重试冻结的修改',exact:true})).toBeEnabled();
+    await form.getByRole('button',{name:'采用当前版本并继续编辑',exact:true}).click();
+    await form.getByRole('textbox',{name:'Base URL',exact:true}).fill('https://third.invalid/v1');
+    await form.getByRole('button',{name:'保存端点修改',exact:true}).click();
+    await expect(form.getByRole('status')).toContainText('已确认保存');
+    await other.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(draft).toContainText('当前设置版本 3');
+    await draft.getByRole('button',{name:'重试冻结的修改',exact:true}).click();
+    await expect(draft.getByRole('status')).toContainText('版本冲突');
+    expect(posts[1].expected_revision).toBe(2);
+    await draft.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
+    await expect(draft.getByRole('button',{name:'重试冻结的修改',exact:true})).toBeEnabled();
     await draft.getByRole('button',{name:'重试冻结的修改',exact:true}).click();
     await expect(draft.getByRole('status')).toContainText('已确认保存');
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(3);
     expect(posts[1].definition).toEqual(posts[0].definition);
-    expect(posts[1].expected_revision).toBe(2);
+    expect(posts[2].definition).toEqual(posts[0].definition);
+    expect(posts[2].expected_revision).toBe(3);
     await expect(draft.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('保留的冻结修改');
   } finally {await other.close();await server.close();}
+});
+
+for(const missing of ['settings baseline','process identity'])test(`a restored edit without its ${missing} requires explicit comparison and adoption`,async({page})=>{
+  const server=await memoryServer();
+  try {
+    const {form}=await setup(page,server);
+    await form.getByRole('textbox',{name:'端点显示名',exact:true}).fill('旧版本保留草稿');
+    await page.addInitScript(missing=>{
+      const key='alfred.endpoint-edit.v1',saved=JSON.parse(sessionStorage.getItem(key));
+      if(missing==='settings baseline'){saved.version=1;delete saved.baselineRevision;}
+      else delete saved.instance;
+      sessionStorage.setItem(key,JSON.stringify(saved));
+    },missing);
+    await page.reload();
+    await expect(form.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('旧版本保留草稿');
+    const save=form.getByRole('button',{name:'保存端点修改',exact:true});
+    await expect(save).toBeDisabled();
+    await form.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
+    const adopt=form.getByRole('button',{name:'采用当前版本并继续编辑',exact:true});
+    await expect(adopt).toBeEnabled();await expect(save).toBeDisabled();
+    await adopt.click();await expect(save).toBeEnabled();
+    await save.click();await expect(form.getByRole('status')).toContainText('已确认保存');
+    await expect(form.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('旧版本保留草稿');
+  } finally {await server.close();}
 });
 
 test('late success preserves newer draft, and leave protection retains keyboard focus',async({page})=>{
