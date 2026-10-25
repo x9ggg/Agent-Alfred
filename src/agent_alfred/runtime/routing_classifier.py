@@ -75,9 +75,7 @@ def classify(memory, context, output_key):
         raise ClassificationFailed("classification_input_limit")
     client = memory._answer_ledger
     if snapshot.retrieval_gate is not None:
-        captured = replace(
-            snapshot, primary=assignment, api_key=snapshot.retrieval_gate_api_key
-        )
+        captured = snapshot.for_retrieval_gate()
         try:
             client = memory._ledger_factory(memory._factory.create(captured), captured)
         except Exception as exc:

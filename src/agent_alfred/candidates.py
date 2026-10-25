@@ -108,6 +108,7 @@ def project_models_page(
             row["endpoint_id"],
             row["model_id"],
             wire_style_override=None if pin is None else pin.wire_style_override,
+            endpoints=tuple(endpoints),
         )
         can_assign = is_assignable(pin, support)
         disable = None

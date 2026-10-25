@@ -25,6 +25,7 @@ def test_v19_preserves_every_existing_value_and_attached_object(monkeypatch):
     objects = conn.execute(
         "SELECT name, sql FROM sqlite_master WHERE name != 'runs'"
     ).fetchall()
+    monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS[:19])
     schema.migrate(conn)
     assert [r[:-1] for r in conn.execute("SELECT * FROM runs")] == rows
     assert conn.execute("SELECT routing_admission FROM runs").fetchall() == [(None,)]
