@@ -188,9 +188,12 @@ class _SocketResource:
 
 
 class BoundedConnector:
-    def __init__(self, *, resolver=None, socket_factory=socket.socket):
+    def __init__(
+        self, *, resolver=None, socket_factory=socket.socket, address_policy=None,
+    ):
         self._resolver = resolver or ProcessResolver()
         self._socket_type = socket_factory
+        self._address_policy = address_policy
 
     def connect_tcp(
         self,
@@ -213,6 +216,10 @@ class BoundedConnector:
         for family, kind, protocol, address in addresses:
             if local is not None and local[0] != family:
                 continue
+            # Validate exactly the numeric sockaddr passed to connect below.
+            # No downstream backend gets another opportunity to resolve host.
+            if self._address_policy is not None:
+                self._address_policy(family, address)
             owner = ConstructionOwner(_rollback)
             resource = _SocketResource(self._socket_type)
             owner.rollback.own(resource)

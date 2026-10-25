@@ -351,9 +351,16 @@ class RunAdmission:
             from agent_alfred.aggregation.config import UnavailableModel
 
             captured = UnavailableModel(self._settings.overall_deadline_s)
-        if request.purpose == "inference_probe" and not (
-            captured.api_key or ""
-        ).strip():
+        binding = getattr(captured, "primary_binding", None)
+        configured = (
+            binding.configured if binding is not None
+            else bool((getattr(captured, "api_key", None) or "").strip())
+        )
+        if (
+            binding is not None and binding.origin == "custom" and not configured
+        ) or (
+            request.purpose == "inference_probe" and not configured
+        ):
             return SubmitResult(kind="endpoint_unconfigured")
         summary = ActiveRunSummary(
             run_id=run_id,

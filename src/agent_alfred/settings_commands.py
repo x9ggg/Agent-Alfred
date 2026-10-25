@@ -163,6 +163,8 @@ def assign(
     endpoint_id: str,
     model_id: str,
     endpoints=None,
+    support_overrides=None,
+    effective_generation=None,
 ) -> ModelSettingsSnapshot:
     pin_record = snapshot.pin(endpoint_id, model_id)
     support = resolve_model(
@@ -172,6 +174,8 @@ def assign(
             None if pin_record is None else pin_record.wire_style_override
         ),
         endpoints=EndpointRegistry().rows(snapshot) if endpoints is None else endpoints,
+        overrides=support_overrides,
+        effective_generation=effective_generation,
     )
     if not is_assignable(pin_record, support):
         raise ModelSettingsError("not_assignable")

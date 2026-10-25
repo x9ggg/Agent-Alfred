@@ -1385,7 +1385,7 @@ class RuntimeHost:
         observed = {
             row["endpoint_id"]: row["observation"] for row in connections["endpoints"]
         }
-        return project_models_page(
+        result = project_models_page(
             snapshot=snapshot,
             endpoints=endpoints,
             catalogs=catalogs,
@@ -1394,7 +1394,17 @@ class RuntimeHost:
             endpoint_configurations={
                 row["endpoint_id"]: row for row in connections["endpoints"]
             },
+            support_overrides=self._support_overrides,
+            endpoint_generations={
+                row.endpoint_id: binding.effective_generation
+                for row in endpoints
+                if (binding := self._endpoint_registry.resolve(
+                    row.endpoint_id, self._credential_env(), settings_snapshot=snapshot
+                )) is not None
+            },
         )
+        result["process_instance_id"] = self._process_instance_id
+        return self._redactor.redact_jsonable(result)
 
     def routing_snapshot(self):
         from agent_alfred.tools import capability_identity
@@ -1504,6 +1514,11 @@ class RuntimeHost:
             raise ModelSettingsError("settings_invalid")
         if type(body.get("model_id")) is not str:
             raise ModelSettingsError("settings_invalid")
+        if op == "pin" and "wire_style_override" in body and (
+            type(body["wire_style_override"]) is not str
+            or body["wire_style_override"] not in {"openai", "anthropic"}
+        ):
+            raise ModelSettingsError("settings_invalid")
 
         def transform(snapshot):
             endpoint_id = body.get("endpoint_id")
@@ -1522,7 +1537,10 @@ class RuntimeHost:
                     )
                     raise ModelSettingsError(code)
             if op == "pin":
-                return pin(snapshot, endpoint_id=endpoint_id, model_id=model_id)
+                return pin(
+                    snapshot, endpoint_id=endpoint_id, model_id=model_id,
+                    wire_style_override=body.get("wire_style_override"),
+                )
             if op == "unpin":
                 return unpin(snapshot, endpoint_id=endpoint_id, model_id=model_id)
             if op == "style":
@@ -1556,6 +1574,10 @@ class RuntimeHost:
                     endpoint_id=endpoint_id,
                     model_id=model_id,
                     endpoints=self._endpoint_rows(),
+                    support_overrides=self._support_overrides,
+                    effective_generation=self._endpoint_registry.resolve(
+                        endpoint_id, self._credential_env(), settings_snapshot=snapshot
+                    ).effective_generation,
                 )
             raise ModelSettingsError("settings_invalid")
 
@@ -1870,8 +1892,6 @@ class RuntimeHost:
                     ref.endpoint_id not in rows
                     or self._endpoint_application_states.get(ref.endpoint_id)
                     == "not_applied"
-                    # E03 removes this guard only with a checked transport.
-                    or rows[ref.endpoint_id].origin == "custom"
                 )
                 for ref in roles
             ):

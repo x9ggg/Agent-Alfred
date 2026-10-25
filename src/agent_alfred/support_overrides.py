@@ -23,6 +23,7 @@ class SupportOverride:
     run_id: str
     config_version: str
     observed_at: str
+    effective_generation: str | None = None
     support: Literal["unsupported"] = field(default="unsupported", init=False)
     support_basis: Literal["probe_evidence"] = field(
         default="probe_evidence", init=False
@@ -34,24 +35,28 @@ class SupportOverride:
 
 
 class SupportOverrides:
-    """Publish a complete immutable record once per endpoint/model/style."""
+    """Publish evidence once per shape, also per generation for custom endpoints."""
 
     def __init__(self) -> None:
         self._lock = Lock()
-        self._records: dict[tuple[str, str, str], SupportOverride] = {}
+        self._records: dict[tuple[str, str, str, str | None], SupportOverride] = {}
 
     def record(self, evidence: SupportOverride) -> bool:
         with self._lock:
-            if evidence.key in self._records:
+            key = (*evidence.key, evidence.effective_generation)
+            if key in self._records:
                 return False
-            self._records[evidence.key] = evidence
+            self._records[key] = evidence
             return True
 
     def get(
-        self, endpoint_id: str, model_id: str, wire_style: str
+        self, endpoint_id: str, model_id: str, wire_style: str,
+        *, effective_generation: str | None = None,
     ) -> SupportOverride | None:
         with self._lock:
-            return self._records.get((endpoint_id, model_id, wire_style))
+            return self._records.get(
+                (endpoint_id, model_id, wire_style, effective_generation)
+            )
 
     def for_run(self, run_id: str) -> tuple[SupportOverride, ...]:
         with self._lock:
@@ -119,6 +124,11 @@ class SupportRecorder:
                 run_id=run_id,
                 config_version=snapshot.config_version,
                 observed_at=format_instant(self._clock.wall_utc()),
+                effective_generation=(
+                    snapshot.primary_binding.effective_generation
+                    if snapshot.primary_binding is not None
+                    and snapshot.primary_binding.origin == "custom" else None
+                ),
             )
             try:
                 safe = self._redactor.redact_jsonable(values)
