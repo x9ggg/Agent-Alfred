@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {memoryServer} from './memory-server.js';
 
-test('real Host creates, manually pins, assigns and records a custom offline Run', async ({page}) => {
+test('real Host creates, uses, repairs references and deletes a custom endpoint preserving history', async ({page}, testInfo) => {
   const server = await memoryServer();
   const reads = [];
   page.on('request', request => {
@@ -66,6 +66,59 @@ test('real Host creates, manually pins, assigns and records a custom offline Run
     await expect(page.locator('.run-endpoint-bindings')).toContainText('https://offline.example/prefix/v1');
     const restored = await (await page.request.get(server.origin + '/api/models')).json();
     expect(restored.assignments).toEqual(models.assignments);
+    const {csrf_token}=await (await page.request.get(server.origin+'/api/entry')).json();
+    const costSnapshot=await (await page.request.post(server.origin+'/api/ops/snapshots',{headers:{'x-agent-alfred-csrf':csrf_token},data:{range:'all',timezone:'UTC'}})).json();
+    const fixedEvidenceURL=server.origin+'/api/run-evidence?'+new URLSearchParams({run_id,snapshot_id:costSnapshot.snapshot_id});
+    const fixedEvidence=await (await page.request.get(fixedEvidenceURL)).json();
+    await page.goto(server.origin+'/connections');
+    const endpoint=page.locator(`[data-endpoint="${endpoint_id}"]`);
+    await endpoint.getByRole('button',{name:'删除端点',exact:true}).click();
+    const deletion=page.getByRole('region',{name:'删除自定义端点',exact:true});
+    await deletion.getByRole('button',{name:'核对删除影响',exact:true}).click();
+    await expect(deletion).toContainText('离线公共路径端点 · '+endpoint_id);
+    await expect(deletion).toContainText('manual-runtime · 已钉选 · 主模型、辅助小模型');
+    await expect(deletion.getByRole('button',{name:'确认删除端点',exact:true})).toBeDisabled();
+    for(const [width,height] of [[1440,900],[1280,800],[390,844],[320,800]]) {
+      await page.setViewportSize({width,height});
+      await deletion.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+      const path=testInfo.outputPath(`endpoint-delete-${width}x${height}.png`);
+      await page.screenshot({path,fullPage:true});
+      await testInfo.attach(`endpoint-delete-${width}`,{path,contentType:'image/png'});
+    }
+    await page.setViewportSize({width:1280,height:800});
+    await deletion.getByRole('link',{name:'到 Models 修复指派与钉选',exact:true}).click();
+    const original=page.locator('[data-model="opencode-go:deepseek-v4-flash"]');
+    await original.getByText('模型详情',{exact:true}).click();
+    await original.getByRole('button',{name:'指派为主模型',exact:true}).click();
+    await expect(page.getByRole('region',{name:'模型指派',exact:true})).toContainText('主模型：opencode-go / deepseek-v4-flash');
+    await original.getByRole('button',{name:'指派为检索门',exact:true}).click();
+    await expect(page.getByRole('region',{name:'模型指派',exact:true})).toContainText('辅助小模型：opencode-go / deepseek-v4-flash');
+    await row.getByText('模型详情',{exact:true}).click();
+    await row.getByRole('button',{name:'取消钉选',exact:true}).click();
+    await expect(row).toHaveCount(0);
+    await page.getByRole('navigation',{name:'主导航'}).getByRole('link',{name:'连接',exact:true}).click();
+    await endpoint.getByRole('button',{name:'删除端点',exact:true}).click();
+    await deletion.getByRole('button',{name:'核对删除影响',exact:true}).click();
+    await expect(deletion.getByRole('status')).toContainText('当前身份、版本与影响已核对');
+    await deletion.getByRole('checkbox').check();
+    await deletion.getByRole('button',{name:'确认删除端点',exact:true}).focus();
+    const removed=page.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname==='/api/connections/endpoints');
+    await page.keyboard.press('Enter');
+    expect((await removed).status()).toBe(200);
+    await expect(deletion.getByRole('status')).toContainText('已确认删除');
+    await expect(deletion.getByRole('status')).toBeFocused();
+    await expect(endpoint).toHaveCount(0);
+    const after=await (await page.request.get(fixedEvidenceURL)).json();
+    expect(after.endpoint_bindings).toEqual(evidence.endpoint_bindings);
+    expect(after.attempts).toEqual(fixedEvidence.attempts);
+    expect(after.accounting_snapshot).toEqual(fixedEvidence.accounting_snapshot);
+    await server.restart();
+    await page.goto(server.origin+`/runs/${run_id}`);
+    await expect(page.locator('.run-endpoint-bindings')).toContainText('离线公共路径端点 · 自定义');
+    await expect(page.locator('.run-endpoint-bindings')).toContainText('https://offline.example/prefix/v1');
+    const tombstone=await (await page.request.get(server.origin+'/api/connections/endpoints?'+new URLSearchParams({endpoint_id}))).json();
+    expect(tombstone).toMatchObject({status:'deleted',endpoint_id,endpoint_revision:1});
   } finally {
     await server.close();
   }

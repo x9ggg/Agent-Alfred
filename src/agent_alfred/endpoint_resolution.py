@@ -77,6 +77,11 @@ class EndpointRegistry:
     def bind_redactor(self, redactor) -> None:
         self._redactor = redactor
 
+    def retire(self, endpoint_id: str) -> None:
+        """Drop one deleted identity's private cache; Redactor keeps old secrets."""
+        with self._lock:
+            self._generations.pop(endpoint_id, None)
+
     def rows(self, settings_snapshot=None) -> tuple[ModelEndpoint, ...]:
         custom = () if settings_snapshot is None else settings_snapshot.custom_endpoints
         return self._builtin + tuple(

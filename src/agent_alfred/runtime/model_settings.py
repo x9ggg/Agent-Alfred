@@ -98,6 +98,33 @@ class ModelSettingsSnapshot:
             (row for row in self.create_receipts if row.request_id == request_id), None
         )
 
+    def deletion_blockers(self, endpoint_id: str) -> list[dict]:
+        return endpoint_deletion_blockers(self, endpoint_id)
+
+
+def endpoint_deletion_blockers(snapshot, endpoint_id: str) -> list[dict]:
+    """Explain every pin and explicit assignment, using the write snapshot."""
+    models = dict.fromkeys(
+        row.model_id for row in snapshot.pins if row.endpoint_id == endpoint_id
+    )
+    for slot in ("primary", "retrieval_gate"):
+        ref = getattr(snapshot.assignments, slot)
+        if ref is not None and ref.endpoint_id == endpoint_id:
+            models.setdefault(ref.model_id, None)
+    return [
+        {
+            "model_id": model_id,
+            "pinned": snapshot.pin(endpoint_id, model_id) is not None,
+            "assignment_slots": [
+                slot
+                for slot in ("primary", "retrieval_gate")
+                if (ref := getattr(snapshot.assignments, slot)) is not None
+                and (ref.endpoint_id, ref.model_id) == (endpoint_id, model_id)
+            ],
+        }
+        for model_id in models
+    ]
+
 
 @dataclass(frozen=True)
 class _Fingerprint:
@@ -559,6 +586,23 @@ class ModelSettingsStore:
                     "settings_unreadable",
                 ) from exc
             return current.receipt(request_id)
+
+    def checked_snapshot(self) -> ModelSettingsSnapshot:
+        """A target read must never turn an unowned/stale file into not_found."""
+        with self._lock:
+            current = self.snapshot()
+            try:
+                if current.status != "ok":
+                    raise ModelSettingsError("endpoint_identity_unavailable")
+                if self._read_fingerprint() != self._fingerprint:
+                    raise ModelSettingsError(
+                        "endpoint_identity_unavailable", "external_change"
+                    )
+            except (OSError, ValueError) as exc:
+                raise ModelSettingsError(
+                    "endpoint_identity_unavailable", "settings_unreadable"
+                ) from exc
+            return current
 
     def _read_bytes(self) -> tuple[bytes | None, _Fingerprint]:
         from agent_alfred.atomic_config import read_bytes

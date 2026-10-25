@@ -2,6 +2,7 @@ import {node} from "./dom.js";
 import {dashboard} from "./app.js";
 import {settingsFocus} from "./settings-focus.js";
 import {endpointCreation} from "./endpoint-create.js";
+import {endpointDeletion} from "./endpoint-delete.js";
 /** @typedef {Record<string, any>} Wire */
 const STATE_LABEL = /** @type {Record<string,string>} */ ({
   unconfigured: "未配置",
@@ -47,6 +48,11 @@ export function connectionsPage(root, csrf) {
   reread.addEventListener("click", () => void postReread());
   toolbar.append(reread);root.append(toolbar);
   const creator=endpointCreation(root,{
+    csrf,readConnections:refresh,
+    onConnections:body=>{if(render(body))++readSequence;},
+    onChanged:()=>{channel.postMessage('changed');void refresh();},
+  });
+  const deleter=endpointDeletion(root,{
     csrf,readConnections:refresh,
     onConnections:body=>{if(render(body))++readSequence;},
     onChanged:()=>{channel.postMessage('changed');void refresh();},
@@ -142,6 +148,7 @@ export function connectionsPage(root, csrf) {
       notice.textContent = "";
       configurationNotice.textContent = "";
       creator.sync(null,connected,value);
+      deleter.sync(null,connected,value);
     }
 
     return true;
@@ -154,6 +161,7 @@ export function connectionsPage(root, csrf) {
     if (incoming < revision) return false;
     revision = incoming; current=body;
     creator.sync(body,connected,instance);
+    deleter.sync(body,connected,instance);
     reread.disabled=!connected || pendingReread;
     // This current configuration fact is independent of operation receipts.
     configurationNotice.textContent = [
@@ -197,6 +205,14 @@ export function connectionsPage(root, csrf) {
         button.onclick=()=>void verifyCredentials(endpoint.endpoint_id,button);card.append(button);
       }
       if(pending.has(endpoint.endpoint_id))card.append(node("p","凭据测试正在提交，结果仍待核对。"));
+      if(endpoint.origin==='custom') {
+        const button=node('button','删除端点');button.dataset.deleteEndpoint=endpoint.endpoint_id;button.dataset.focusKey='delete:'+endpoint.endpoint_id;button.disabled=!connected || body.settings_status!=='ok';
+        button.onclick=()=>deleter.open(endpoint);card.append(button);
+        if(endpoint.deletion_blockers?.length) {
+          card.append(node('p',`删除阻挡：${endpoint.deletion_blockers.length} 条钉选模型引用。`));
+          const fix=node('a','到 Models 修复引用');fix.href='/models';card.append(fix);
+        }
+      }
       const more=details("endpoint:"+endpoint.endpoint_id,"端点详情");
       more.append(node('p',`endpoint_id：${endpoint.endpoint_id}；定义版本：${endpoint.endpoint_revision ?? 0}`),node("p",`base_url：${endpoint.base_url || "未配置或无有效安全地址"}`),node("p",`catalog_url：${endpoint.catalog.enabled===false?'目录未启用':endpoint.catalog_url || "未单独配置；沿 base_url 目录路径回落，不等于无目录能力"}`),node("p",`api_key_env：${endpoint.api_key_env || "无需密钥或未提供"}`),node("p",key),node("p",`观测时间：${endpoint.observation.checked_at || "尚无"}；方式：${endpoint.observation.checked_via || "尚无"}`));
       if(endpoint.definition?.base_url_source?.mode==='environment')more.append(node('p',`地址来源：环境变量 ${endpoint.definition.base_url_source.variable}`));
@@ -332,11 +348,15 @@ export function connectionsPage(root, csrf) {
       notice.textContent=hadPending?"连接中断，原操作结果未确认；请核对，不会自动重送。":"连接中断；当前连接状态仅为旧观察，维护操作暂停。";
     }
     creator.sync(current,connected,instance);
+    deleter.sync(current,connected,instance);
     if(changed && current)render(current);
     if(changed && connected)void refresh();
   });
-  return {refresh, sync, getLeaveState:()=>creator.leaveState(),close() {
-    alive=false;generation++;reads.abort();stop();focus.close();creator.close();
+  return {refresh, sync, getLeaveState:()=>{
+    const create=creator.leaveState(),remove=deleter.leaveState();
+    return {dirty:create.dirty || remove.dirty,pending:create.pending || remove.pending,summary:create.dirty || create.pending?create.summary:remove.summary};
+  },close() {
+    alive=false;generation++;reads.abort();stop();focus.close();creator.close();deleter.close();
     ++sequence; channel.close();
     window.removeEventListener("focus", focused);
   }};

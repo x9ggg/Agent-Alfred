@@ -1610,6 +1610,8 @@ class RuntimeHost:
                 for row in self._endpoint_rows()
             ):
                 raise ModelSettingsError("endpoint_readonly", endpoint_id=endpoint_id)
+            if body["op"] == "delete":
+                return self._delete_endpoint_settings(body)
             raise ModelSettingsError("invalid_endpoint_definition", "op")
         if set(body) != {"op", "expected_revision", "request_id", "definition"}:
             raise ModelSettingsError("invalid_endpoint_definition", "fields")
@@ -1696,6 +1698,106 @@ class RuntimeHost:
                 "application_state": application,
                 "connections": connections,
             }
+
+    def _delete_endpoint_settings(self, body: dict) -> dict:
+        from agent_alfred.endpoint_definitions import DeletedEndpoint
+
+        endpoint_id = body["endpoint_id"]
+        if type(endpoint_id) is not str or not endpoint_id:
+            raise ModelSettingsError("invalid_endpoint_definition", "endpoint_id")
+        with self._configuration_lock:
+            if self._model_settings is None:
+                raise ModelSettingsError("settings_invalid")
+
+            def remove(snapshot):
+                current = snapshot.endpoint(endpoint_id)
+                if current is None:
+                    code = "endpoint_deleted" if any(
+                        row.endpoint_id == endpoint_id
+                        for row in snapshot.deleted_endpoints
+                    ) else "unknown_endpoint"
+                    raise ModelSettingsError(code, endpoint_id=endpoint_id)
+                blockers = snapshot.deletion_blockers(endpoint_id)
+                if blockers:
+                    raise ModelSettingsError(
+                        "endpoint_in_use", endpoint_id=endpoint_id,
+                        deletion_blockers=blockers,
+                    )
+                return replace(
+                    snapshot,
+                    custom_endpoints=tuple(
+                        row for row in snapshot.custom_endpoints
+                        if row.endpoint_id != endpoint_id
+                    ),
+                    deleted_endpoints=snapshot.deleted_endpoints + (DeletedEndpoint(
+                        endpoint_id, current.endpoint_revision,
+                        current.definition.display_name,
+                        format_instant(self._clock.wall_utc()),
+                    ),),
+                )
+
+            try:
+                self._mutate_model_settings(
+                    body["expected_revision"], remove, affected={endpoint_id}
+                )
+            except ModelSettingsError as exc:
+                exc.details.update(endpoint_id=endpoint_id)
+                raise
+            finally:
+                # Application may fail after the tombstone is durable. Drop
+                # private configuration then as well; failed client ownership
+                # remains with the transport pool's retryable retired slot.
+                snapshot = self._model_settings.snapshot()
+                if snapshot.status == "ok" and snapshot.endpoint(endpoint_id) is None:
+                    self._endpoint_registry.retire(endpoint_id)
+            try:
+                connections = self._connections()
+            except Exception as exc:
+                raise ModelSettingsError(
+                    "connections_unavailable", save_state="saved",
+                    application_state="applied", endpoint_id=endpoint_id,
+                ) from exc
+            return {
+                "process_instance_id": self._process_instance_id,
+                "settings_revision": self._model_settings.snapshot().revision,
+                "endpoint_id": endpoint_id, "request_id": None,
+                "save_state": "saved", "application_state": "applied",
+                "connections": connections,
+            }
+
+    def endpoint_identity(self, endpoint_id: str) -> dict:
+        from agent_alfred.endpoint_definitions import (
+            InvalidEndpointDefinition,
+            custom_endpoint_id,
+        )
+
+        try:
+            endpoint_id = custom_endpoint_id(endpoint_id)
+        except InvalidEndpointDefinition as exc:
+            raise ModelSettingsError("invalid_endpoint_definition", exc.field) from exc
+        with self._configuration_lock:
+            if self._model_settings is None:
+                raise ModelSettingsError("endpoint_identity_unavailable")
+            snapshot = self._model_settings.checked_snapshot()
+            active = snapshot.endpoint(endpoint_id)
+            deleted = next((
+                row for row in snapshot.deleted_endpoints
+                if row.endpoint_id == endpoint_id
+            ), None)
+            identity = active or deleted
+            return self._redactor.redact_jsonable({
+                "process_instance_id": self._process_instance_id,
+                "settings_revision": snapshot.revision,
+                "endpoint_id": endpoint_id,
+                "status": "active" if active else "deleted" if deleted else "not_found",
+                "endpoint_revision": None if identity is None
+                else identity.endpoint_revision,
+                "display_name": None if identity is None
+                else active.definition.display_name if active else deleted.display_name,
+                "deleted_at": None if deleted is None else deleted.deleted_at,
+                "application_state": "unknown" if self._model_application_uncertain
+                else self._endpoint_application_states.get(endpoint_id, "applied"),
+            })
 
     def endpoint_creation_receipt(self, request_id: str) -> dict:
         from agent_alfred.endpoint_definitions import (

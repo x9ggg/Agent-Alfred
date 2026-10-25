@@ -439,9 +439,11 @@ class DashboardApi:
     def endpoint_receipt(self, params) -> tuple[int, Any]:
         from agent_alfred.runtime.model_settings import ModelSettingsError
 
-        if set(params) != {"request_id"}:
+        if set(params) not in ({"request_id"}, {"endpoint_id"}):
             return 400, {"code": "invalid_endpoint_definition", "cause": "request_id"}
         try:
+            if "endpoint_id" in params:
+                return 200, self._facade.endpoint_identity(params["endpoint_id"])
             return 200, self._facade.endpoint_creation_receipt(params["request_id"])
         except ModelSettingsError as exc:
             return self._endpoint_failure(exc)
@@ -469,6 +471,7 @@ class DashboardApi:
             else 503 if exc.code in {
                 "settings_write_failed", "configuration_not_applied",
                 "settings_write_uncertain", "create_receipt_unavailable",
+                "endpoint_identity_unavailable",
                 "connections_unavailable",
             } else 400
         )
