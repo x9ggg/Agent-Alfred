@@ -130,6 +130,89 @@ def test_budget_rejects_unsigned_wire_style(tmp_path):
         budget.close()
 
 
+@pytest.mark.parametrize("mode", ["environment", "none"])
+def test_simulation_uses_frozen_destination_with_coherent_synthetic_credentials(
+    tmp_path, mode
+):
+    from dataclasses import replace
+
+    import httpx2 as httpx
+
+    from agent_alfred.endpoint_resolution import EndpointRegistry
+    from agent_alfred.messages import Message, TextBlock
+    from agent_alfred.model import ModelRef, ModelRequest
+
+    budget, config = configured_budget(tmp_path)
+    binding = EndpointRegistry().resolve(config.endpoint_id, {})
+    binding = replace(
+        binding, endpoint=replace(binding.endpoint, base_url="https://frozen.invalid/v9")
+    )
+    if mode == "none":
+        binding = replace(
+            binding, origin="custom",
+            endpoint=replace(binding.endpoint, origin="custom"),
+            authentication_mode="none", configured=True, configuration_issue=None,
+        )
+    captured = replace(config, api_key=None, primary_binding=binding)
+    observed = []
+
+    def send(request):
+        observed.append((str(request.url), request.headers.get("authorization")))
+        assert "x-api-key" not in request.headers
+        return httpx.Response(200, json={
+            "id": "offline", "model": config.model_id,
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
+    try:
+        client = budget.client(
+            captured, role="product", mock_transport=httpx.MockTransport(send)
+        )
+        result = client.respond(ModelRequest(
+            ModelRef(config.endpoint_id, config.model_id), None,
+            (Message("user", (TextBlock("offline"),)),), max_tokens=1,
+        ))
+        assert result.response.blocks[0].text == "ok"
+        assert observed == [(
+            "https://frozen.invalid/v9/chat/completions",
+            "Bearer offline-synthetic-credential-admission" if mode == "environment"
+            else None,
+        )]
+        assert captured.primary_binding is binding and captured.api_key is None
+        assert binding.api_key is None and binding.configured == (mode == "none")
+    finally:
+        budget.close()
+
+
+@pytest.mark.parametrize("issue", ["base_url_missing", "base_url_invalid"])
+def test_simulation_synthetic_credentials_cannot_clear_address_errors(tmp_path, issue):
+    from dataclasses import replace
+
+    import httpx2 as httpx
+
+    from agent_alfred.endpoint_resolution import EndpointRegistry
+    from agent_alfred.model import EndpointUnconfigured
+
+    budget, config = configured_budget(tmp_path)
+    binding = EndpointRegistry().resolve(config.endpoint_id, {})
+    binding = replace(
+        binding, endpoint=replace(binding.endpoint, base_url=""),
+        configuration_issue=issue, configured=False,
+    )
+    observed = []
+    try:
+        with pytest.raises(EndpointUnconfigured):
+            budget.client(
+                replace(config, api_key=None, primary_binding=binding),
+                role="product", mock_transport=httpx.MockTransport(observed.append),
+            )
+        assert not observed and budget.session.snapshot()["requests"] == []
+        assert binding.configuration_issue == issue and not binding.configured
+    finally:
+        budget.close()
+
+
 def test_budget_without_session_rejects_builder_before_invocation():
     batch, _ = authorized_fixture()
     called = []
