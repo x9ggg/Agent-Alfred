@@ -40,44 +40,55 @@ class CheckedCatalogTransport:
         ):
             raise CatalogFetchError("catalog_not_enabled_or_configured")
         owner = ResumableRollback()
-        with self._lock:
-            if self._closed:
-                raise CatalogFetchError("catalog_closed")
-            self._cleanup.begin(owner)
-            self._active.add(owner)
         try:
-            budget = AttemptIOBudget(clock, clock.monotonic() + CATALOG_TIMEOUT_S)
-            http = custom_http_client(
-                binding,
-                style=binding.endpoint.catalog_kind,
-                path="/models",
-                method="GET",
-                allow_query=True,
-                rollback=owner,
-                mock_transport=self._mock_transport,
-                connector=self._connector,
-            )
-            with bounded_http_io(budget):
-                result = _fetch(
-                    binding.endpoint,
-                    api_key=binding.api_key,
-                    transport=_CatalogRead(http, owner, budget),
+            try:
+                with self._lock:
+                    if self._closed:
+                        raise CatalogFetchError("catalog_closed")
+                    self._cleanup.begin(owner)
+                    self._active.add(owner)
+                budget = AttemptIOBudget(clock, clock.monotonic() + CATALOG_TIMEOUT_S)
+                http = custom_http_client(
+                    binding,
+                    style=binding.endpoint.catalog_kind,
+                    path="/models",
+                    method="GET",
+                    allow_query=True,
+                    rollback=owner,
+                    mock_transport=self._mock_transport,
+                    connector=self._connector,
                 )
-                budget.check()
-                # Publish only a complete lookup whose resources have closed
-                # within the same absolute budget.
-                owner.close()
-                budget.check()
-            with self._lock:
-                self._cleanup.complete(owner)
-            return result
-        except BaseException as exc:
-            owner.raise_failure(exc)
-        finally:
+                with bounded_http_io(budget):
+                    result = _fetch(
+                        binding.endpoint,
+                        api_key=binding.api_key,
+                        transport=_CatalogRead(http, owner, budget),
+                    )
+                    budget.check()
+                    # Publish only a complete lookup whose resources have closed
+                    # within the same absolute budget.
+                    owner.close()
+                    budget.check()
+                with self._lock:
+                    self._cleanup.complete(owner)
+                return result
+            except BaseException as exc:
+                owner.raise_failure(exc)
+            finally:
+                with self._lock:
+                    self._active.discard(owner)
+                    if owner.settled:
+                        self._cleanup.complete(owner)
+
+        except BaseException:
+            # The inner finally can itself be interrupted. At this outer
+            # boundary the fetch has unwound; retain failed cleanup, but never
+            # keep its completed call marked as active. Other fetches stay owned.
             with self._lock:
                 self._active.discard(owner)
                 if owner.settled:
                     self._cleanup.complete(owner)
+            raise
 
     def retry_cleanup(self):
         with self._lock:

@@ -683,6 +683,89 @@ def test_catalog_cleanup_failure_remains_owned_for_host_close_retry(
         host.close()
 
 
+@pytest.mark.parametrize("edge", ["registration", "success_exit", "failure_exit"])
+def test_fetch_process_control_cannot_leave_close_waiting_for_a_retired_call(edge):
+    import inspect
+    import sys
+
+    from agent_alfred.custom_catalog import CheckedCatalogTransport
+
+    seen, closed = [], []
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'{"data":[]}'
+
+        def close(self):
+            closed.append(True)
+
+    def send(request):
+        seen.append(request)
+        return httpx.Response(
+            503 if edge == "failure_exit" else 200, stream=Stream()
+        )
+
+    transport = CheckedCatalogTransport(mock_transport=httpx.MockTransport(send))
+    lines, start = inspect.getsourcelines(transport.fetch)
+    marker = "self._active.add(owner)" if edge == "registration" else "finally:"
+    target = (
+        start + next(i for i, line in enumerate(lines) if line.strip() == marker) + 1
+    )
+    signal = KeyboardInterrupt("controlled catalog boundary")
+    fired = False
+
+    def interrupt(frame, event, arg):
+        nonlocal fired
+        if (
+            event == "line"
+            and frame.f_code is transport.fetch.__func__.__code__
+            and frame.f_lineno == target
+        ):
+            fired = True
+            raise signal
+        return interrupt
+
+    previous = sys.gettrace()
+    try:
+        sys.settrace(interrupt)
+        with pytest.raises(KeyboardInterrupt) as raised:
+            transport.fetch(binding(), FakeClock())
+    finally:
+        sys.settrace(previous)
+    assert fired and raised.value is signal
+    assert len(seen) == len(closed) == (0 if edge == "registration" else 1)
+    assert transport.close() is True
+    assert transport.retry_cleanup() is True
+    assert transport.close() is True
+
+
+def test_close_keeps_a_real_inflight_catalog_owned_until_fetch_exits():
+    from agent_alfred.custom_catalog import CheckedCatalogTransport
+
+    entered, release = threading.Event(), threading.Event()
+    results = []
+
+    def send(request):
+        entered.set()
+        assert release.wait(10)
+        return response({"data": []})
+
+    transport = CheckedCatalogTransport(mock_transport=httpx.MockTransport(send))
+    worker = threading.Thread(
+        target=lambda: results.append(transport.fetch(binding(), FakeClock()))
+    )
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert transport.close() is False
+        assert transport.retry_cleanup() is False
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive() and len(results) == 1
+    assert transport.close() is True
+
+
 @pytest.mark.parametrize("case", ["fresh", "forbidden", "large", "redirect"])
 def test_production_catalog_path_uses_checked_sockaddr_tls_and_remaining_deadline(
     monkeypatch, case
