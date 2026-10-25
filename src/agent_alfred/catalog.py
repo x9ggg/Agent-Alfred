@@ -54,6 +54,9 @@ def list_models(
     refresh: bool = False,
     epoch: int | None = None,
 ) -> CatalogState:
+    # E03/E04 replaces this fail-closed boundary with checked custom IO.
+    if endpoint.origin == "custom":
+        return CatalogState("unfetched")
     cached = pool.cached_catalog(endpoint.endpoint_id)
     state = cached if isinstance(cached, CatalogState) else CatalogState("unfetched")
     if not (api_key or "").strip():

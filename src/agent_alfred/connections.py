@@ -146,23 +146,87 @@ def project_connections(
     overlay: Mapping[str, str],
     observations: Mapping[str, Mapping[str, Any]],
     catalogs: Mapping[str, CatalogState],
+    bindings: Mapping | None = None,
+    settings_snapshot=None,
+    application_states: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     credentials = merge_credentials(env, overlay)
     rows = []
     for endpoint in endpoints:
-        raw = _raw_key(credentials, endpoint.api_key_env)
+        binding = (bindings or {}).get(endpoint.endpoint_id)
+        raw = (
+            _raw_key(credentials, endpoint.api_key_env)
+            if binding is None
+            else binding.api_key
+        )
         key = _key_view(raw)
+        configured = key["configured"] if binding is None else binding.configured
+        custom = (
+            None
+            if settings_snapshot is None
+            else settings_snapshot.endpoint(endpoint.endpoint_id)
+        )
+        definition = (
+            custom.definition.public()
+            if custom is not None
+            else {
+                "display_name": endpoint.endpoint_id,
+                "base_url_source": {"mode": "literal", "url": endpoint.base_url},
+                "authentication": {
+                    "mode": "environment",
+                    "variable": endpoint.api_key_env,
+                },
+                "catalog_kind": "anthropic"
+                if endpoint.endpoint_id == "anthropic"
+                else "openai",
+            }
+        )
+        blockers = []
+        if settings_snapshot is not None:
+            for pin in settings_snapshot.pins:
+                if pin.endpoint_id != endpoint.endpoint_id:
+                    continue
+                assignments = settings_snapshot.assignments
+                slots = [
+                    slot
+                    for slot in ("primary", "retrieval_gate")
+                    if (ref := getattr(assignments, slot)) is not None
+                    and (ref.endpoint_id, ref.model_id) == pin.key
+                ]
+                blockers.append(
+                    {
+                        "model_id": pin.model_id,
+                        "pinned": True,
+                        "assignment_slots": slots,
+                    }
+                )
         rows.append(
             {
                 "endpoint_id": endpoint.endpoint_id,
-                "base_url": endpoint.base_url,
+                "base_url": endpoint.base_url
+                if binding is None
+                else binding.base_url or None,
                 "catalog_url": endpoint.catalog_url,
                 "api_key_env": endpoint.api_key_env,
                 "key": key,
-                "observation": _observation(
-                    key["configured"], observations.get(endpoint.endpoint_id)
+                "origin": endpoint.origin,
+                "definition": definition,
+                "endpoint_revision": 0 if custom is None else custom.endpoint_revision,
+                "configured": configured,
+                "configuration_issue": None
+                if binding is None
+                else binding.configuration_issue,
+                "application_state": (application_states or {}).get(
+                    endpoint.endpoint_id, "applied"
                 ),
-                "catalog": _catalog_view(catalogs.get(endpoint.endpoint_id)),
+                "deletion_blockers": blockers,
+                "observation": _observation(
+                    configured, observations.get(endpoint.endpoint_id)
+                ),
+                "catalog": {
+                    **_catalog_view(catalogs.get(endpoint.endpoint_id)),
+                    "enabled": endpoint.catalog_kind != "disabled",
+                },
                 "auth_probe": _auth_probe_view(endpoint),
             }
         )

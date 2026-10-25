@@ -106,6 +106,8 @@ class ModelEndpoint:
     catalog_url: str | None = None
     auth_probe: AuthProbe | None = None
     auth_evidence: str | None = None
+    origin: str = "builtin"
+    catalog_kind: str | None = None
 
     def auth_scheme(self, style: str) -> str:
         # Authentication belongs to the route, not the endpoint name.

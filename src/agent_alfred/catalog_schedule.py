@@ -67,6 +67,10 @@ class CatalogScheduler:
         api_key: str | None,
         refresh: bool = False,
     ) -> CatalogState:
+        # Creation must never turn the legacy catalog transport into an
+        # unchecked custom-destination request. E03/E04 owns that boundary.
+        if endpoint.origin == "custom":
+            return CatalogState("unfetched")
         if not (api_key or "").strip():
             cached = self._pool.cached_catalog(endpoint.endpoint_id)
             return (

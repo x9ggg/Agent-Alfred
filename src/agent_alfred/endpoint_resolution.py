@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+from agent_alfred.endpoint_definitions import (
+    InvalidEndpointDefinition,
+    normalize_base_url,
+)
 from agent_alfred.endpoints import ModelEndpoint, list_endpoints
 
 
@@ -24,6 +28,8 @@ class EndpointBinding:
     authentication_mode: str
     effective_generation: str
     api_key: str | None = field(repr=False)
+    configured: bool = True
+    configuration_issue: str | None = None
 
     def __post_init__(self):
         object.__setattr__(
@@ -52,7 +58,7 @@ class EndpointBinding:
             "endpoint_id": self.endpoint_id,
             "display_name": self.display_name,
             "endpoint_revision": self.endpoint_revision,
-            "base_url": self.base_url,
+            "base_url": self.base_url or None,
             "base_url_source": dict(self.base_url_source),
             "authentication_mode": self.authentication_mode,
             "effective_generation": self.effective_generation,
@@ -66,9 +72,23 @@ class EndpointRegistry:
         self._builtin = list_endpoints() if endpoints is None else tuple(endpoints)
         self._lock = threading.Lock()
         self._generations: dict[str, tuple[object, int]] = {}
+        self._redactor = None
+
+    def bind_redactor(self, redactor) -> None:
+        self._redactor = redactor
 
     def rows(self, settings_snapshot=None) -> tuple[ModelEndpoint, ...]:
-        return self._builtin
+        custom = () if settings_snapshot is None else settings_snapshot.custom_endpoints
+        return self._builtin + tuple(
+            ModelEndpoint(
+                row.endpoint_id,
+                row.definition.base_url_source.url or "",
+                row.definition.authentication.variable or "",
+                origin="custom",
+                catalog_kind=row.definition.catalog_kind,
+            )
+            for row in custom
+        )
 
     def resolve(
         self,
@@ -78,17 +98,56 @@ class EndpointRegistry:
         settings_snapshot=None,
     ) -> EndpointBinding | None:
         endpoint = next(
-            (row for row in self.rows(settings_snapshot)
-             if row.endpoint_id == endpoint_id),
+            (
+                row
+                for row in self.rows(settings_snapshot)
+                if row.endpoint_id == endpoint_id
+            ),
             None,
         )
         if endpoint is None:
             return None
-        raw = environ.get(endpoint.api_key_env)
+        custom = (
+            None
+            if settings_snapshot is None
+            else settings_snapshot.endpoint(endpoint_id)
+        )
+        definition = None if custom is None else custom.definition
+        source = (
+            {"mode": "literal", "url": endpoint.base_url}
+            if definition is None
+            else definition.base_url_source.public()
+        )
+        mode = "environment" if definition is None else definition.authentication.mode
+        raw = None if mode == "none" else environ.get(endpoint.api_key_env)
         key = raw if raw is not None and raw.strip() else None
+        if self._redactor is not None:
+            self._redactor.remember(key, credential=True)
+        issue = None
+        if definition is not None:
+            address = definition.base_url_source.url
+            if source["mode"] == "environment":
+                address = environ.get(source["variable"])
+            if address is None or not address.strip():
+                address, issue = "", "base_url_missing"
+            else:
+                try:
+                    address = normalize_base_url(address)
+                except InvalidEndpointDefinition:
+                    address, issue = "", "base_url_invalid"
+            endpoint = replace(endpoint, base_url=address)
+        if not issue and mode == "environment" and key is None:
+            issue = "credential_missing"
         # This private in-memory equality value is never a public generation
         # or persisted digest. The published generation is only a counter.
-        fingerprint = (endpoint.base_url, endpoint.api_key_env, key)
+        fingerprint = (
+            endpoint.base_url,
+            tuple(source.items()),
+            mode,
+            endpoint.api_key_env,
+            key,
+            issue,
+        )
         with self._lock:
             previous, generation = self._generations.get(endpoint_id, (None, 0))
             if fingerprint != previous:
@@ -96,13 +155,17 @@ class EndpointRegistry:
                 self._generations[endpoint_id] = (fingerprint, generation)
         return EndpointBinding(
             endpoint=endpoint,
-            origin="builtin",
-            display_name=endpoint.endpoint_id,
-            endpoint_revision=0,
-            base_url_source={"mode": "literal", "url": endpoint.base_url},
-            authentication_mode="environment",
+            origin=endpoint.origin,
+            display_name=endpoint.endpoint_id
+            if definition is None
+            else definition.display_name,
+            endpoint_revision=0 if custom is None else custom.endpoint_revision,
+            base_url_source=source,
+            authentication_mode=mode,
             effective_generation=str(generation),
             api_key=key,
+            configured=issue is None,
+            configuration_issue=issue,
         )
 
 
@@ -113,10 +176,10 @@ def public_endpoint_bindings(snapshot) -> dict | None:
         return None
     return {
         "schema_version": 1,
-        "primary": None if primary is None else primary.public(
-            snapshot.primary, "primary"
-        ),
-        "retrieval_gate": None if gate is None else gate.public(
-            snapshot.retrieval_gate or snapshot.primary, "retrieval_gate"
-        ),
+        "primary": None
+        if primary is None
+        else primary.public(snapshot.primary, "primary"),
+        "retrieval_gate": None
+        if gate is None
+        else gate.public(snapshot.retrieval_gate or snapshot.primary, "retrieval_gate"),
     }

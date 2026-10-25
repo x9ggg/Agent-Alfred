@@ -97,6 +97,10 @@ class EndpointClientFactory:
         binding = snapshot.primary_binding
         if binding is None or binding.endpoint_id != snapshot.endpoint_id:
             raise EndpointUnconfigured("endpoint_unconfigured")
+        # E03 must install the checked-connect transport before custom
+        # destinations can reach either of the existing SDK paths.
+        if binding.origin == "custom":
+            raise EndpointUnconfigured("custom_endpoint_transport_unavailable")
         endpoint = binding.endpoint
         support = resolve_model(
             snapshot.endpoint_id,
