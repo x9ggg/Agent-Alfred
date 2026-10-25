@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx2
+
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z", re.ASCII)
 _CUSTOM_ID = re.compile(r"custom-[0-9a-f]{32}\Z", re.ASCII)
 
@@ -54,7 +56,9 @@ def normalize_base_url(value: object) -> str:
         try:
             address = ipaddress.ip_address(host)
         except ValueError:
-            hostname = host.encode("idna").decode("ascii").lower()
+            # Use the same IDNA interpretation as the HTTP/SDK boundary.
+            # Python's legacy codec can change ß/ς into another hostname.
+            hostname = httpx2.URL(host=host).raw_host.decode("ascii")
             if re.fullmatch(
                 r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*",
                 hostname.rstrip("."),
@@ -63,8 +67,8 @@ def normalize_base_url(value: object) -> str:
                 # spellings. Require an unambiguous canonical IP or DNS name.
                 raise ValueError
             if not all(
-                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
-                for label in hostname.rstrip(".").split(".")
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in hostname.removesuffix(".").split(".")
             ):
                 raise ValueError
         else:
@@ -73,8 +77,9 @@ def normalize_base_url(value: object) -> str:
             )
         netloc = hostname + (f":{port}" if port is not None else "")
         return urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
-    except (ValueError, UnicodeError) as exc:
-        raise InvalidEndpointDefinition("base_url_source") from exc
+    except (ValueError, UnicodeError, httpx2.InvalidURL):
+        # InvalidURL includes its input; only our bounded field error escapes.
+        raise InvalidEndpointDefinition("base_url_source") from None
 
 
 @dataclass(frozen=True)

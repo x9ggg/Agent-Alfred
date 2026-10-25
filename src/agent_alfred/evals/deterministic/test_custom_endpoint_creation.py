@@ -167,6 +167,100 @@ def test_definition_rejects_mutually_exclusive_and_undeclared_fields(tmp_path, c
         host.close()
 
 
+@pytest.mark.parametrize("source_mode", ["literal", "environment"])
+@pytest.mark.parametrize(
+    "hostname,wire_hostname",
+    [("faß.invalid", "xn--fa-hia.invalid"), ("ς.invalid", "xn--3xa.invalid")],
+)
+def test_custom_address_keeps_the_declared_international_hostname(
+    tmp_path, source_mode, hostname, wire_hostname
+):
+    address = f"https://{hostname}/tenant%2F"
+    expected = f"https://{wire_hostname}/tenant%2F"
+    host, store, _ = _host_with_store(
+        tmp_path, environ={"CUSTOM_ADDRESS": address}
+    )
+    source = (
+        {"mode": "literal", "url": address}
+        if source_mode == "literal"
+        else {"mode": "environment", "variable": "CUSTOM_ADDRESS"}
+    )
+    try:
+        api = DashboardApi(facade=host)
+        status, saved = create(
+            api, base_url_source=source, authentication={"mode": "none"}
+        )
+        assert status == 200
+        row = saved["connections"]["endpoints"][-1]
+        assert row["configured"] and row["base_url"] == expected
+        persisted = store.snapshot().endpoint(saved["endpoint_id"])
+        if source_mode == "literal":
+            assert persisted.definition.base_url_source.url == expected
+            # The equivalent ASCII spelling is the same normalized declaration,
+            # rather than another destination hidden behind the same request ID.
+            status, replay = create(
+                api, base_url_source={"mode": "literal", "url": expected},
+                authentication={"mode": "none"},
+            )
+            assert status == 200 and replay["endpoint_id"] == saved["endpoint_id"]
+        else:
+            assert persisted.definition.base_url_source.public() == source
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("hostname", ["a" * 64 + ".invalid", "models.invalid.."])
+def test_custom_address_rejects_invalid_dns_labels(hostname):
+    from agent_alfred.endpoint_definitions import (
+        InvalidEndpointDefinition,
+        parse_definition,
+    )
+
+    with pytest.raises(InvalidEndpointDefinition):
+        parse_definition(definition(base_url_source={
+            "mode": "literal", "url": f"https://{hostname}/v1",
+        }))
+
+
+@pytest.mark.parametrize("hostname", ["☃.invalid", "e\u0301.invalid"])
+def test_invalid_international_hostname_is_a_safe_configuration_error(
+    tmp_path, hostname
+):
+    import traceback
+
+    from agent_alfred.endpoint_definitions import (
+        InvalidEndpointDefinition,
+        parse_definition,
+    )
+
+    address = f"https://{hostname}/tenant%2F"
+    source = {"mode": "literal", "url": address}
+    with pytest.raises(InvalidEndpointDefinition) as raised:
+        parse_definition(definition(base_url_source=source))
+    assert raised.value.field == "base_url_source"
+    assert hostname not in "".join(traceback.format_exception(raised.value))
+    host, store, _ = _host_with_store(
+        tmp_path, environ={"INVALID_ADDRESS": address}
+    )
+    try:
+        api = DashboardApi(facade=host)
+        status, refused = create(api, base_url_source=source)
+        assert status == 400 and refused["code"] == "invalid_endpoint_definition"
+        assert not store._path.exists()
+        status, saved = create(
+            api, base_url_source={"mode": "environment", "variable": "INVALID_ADDRESS"},
+            authentication={"mode": "none"},
+        )
+        assert status == 200
+        row = saved["connections"]["endpoints"][-1]
+        assert not row["configured"] and row["base_url"] is None
+        assert row["configuration_issue"] == "base_url_invalid"
+        assert hostname not in json.dumps([refused, saved], ensure_ascii=False)
+        assert hostname not in store._path.read_text()
+    finally:
+        host.close()
+
+
 def test_sources_configuration_and_credentials_are_distinct_safe_facts(tmp_path):
     secret = "arbitrary-credential-qqqq"
     invalid = "https://user:" + secret + "@models.example/?secret=" + secret
