@@ -1,0 +1,65 @@
+Window: "Alfred", App: Safari浏览器.
+0 标准窗口 Alfred, ID: SafariWindow?IsSecure=false&UUID=CB718028-8C36-4296-8274-8DC68D5D7ADD, Secondary Actions: Raise
+	1 分离组
+		2 分离器 (disabled, settable, float) -1
+		3 标签页组
+			4 滚动区
+				5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/inbox
+					6 container 壳层状态与操作
+						7 按钮 (collapsed) 打开导航, Secondary Actions: Expand
+						8 按钮 (collapsed) 打开主对话, Secondary Actions: Expand
+						9 container 运行与连接摘要
+							10 文本 尚未选择会话
+					11 container
+						12 文本 INBOX
+						13 标题 收件箱, Value: 1
+							14 文本 收件箱
+						15 文本 按 Session 查看会话记录及运行入口，继续会话由你明确选择。
+						16 container 会话列表
+							17 标题 最近会话, Value: 2
+								18 文本 最近会话
+							19 按钮 新建会话并打开主对话
+							20 container
+								21 link Value: 127.0.0.1:18363/inbox?session_id=f871c416f340409092220c44662e188a&view=messages, V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。
+								22 text f871c416f340409092220c44662e188a 2026-10-25T05:49:00Z
+							23 container
+								24 link 升级前消息 01, Value: 127.0.0.1:18363/inbox?session_id=legacy+%2F%E4%BC%9A%E8%AF%9D%3F&view=messages
+								25 text legacy /会话? 非规范旧时间
+							26 文本 读取于 13:57:18
+							27 按钮 刷新会话
+					28 文本 就绪
+	29 工具栏
+		30 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			31 按钮 Description: 显示边栏, ID: SidebarButton
+			32 菜单按钮 Description: 标签页组选择器, ID: TabGroupPickerButton?TabGroup=
+		33 container BackForwardSegmentedControl
+			34 按钮 Description: 返回, Help: 显示上一页, ID: BackButton
+			35 按钮 (disabled) Description: 前进, Help: 显示下一页, ID: ForwardButton
+		36 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			37 按钮 页面菜单, ID: AssistantButton
+			38 按钮 将页面添加到阅读列表, ID: OneStepBookmarkingButton
+			39 文本栏 (settable) Description: 智能搜索栏, Value: 127.0.0.1:18363/inbox, ID: WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD
+			40 按钮 重新加载此页面, ID: ReloadButton
+		41 按钮 Description: 共享, ID: ShareButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		42 按钮 Description: 新建标签页, ID: NewTabButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		43 按钮 Description: 标签页概览, ID: TabOverviewButton, Secondary Actions: 移到上一项, 从工具栏移除
+	44 标签页组 Description: 标签页栏，2个标签页, ID: TabBar?isSeparate=false
+		45 标签 起始页, Value: off, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=false
+			46 图像 Description: 个人收藏, ID: FaviconImageView
+			47 文本 Value: 起始页, ID: UnifiedTabBarButton._titleTextField
+		48 标签 Alfred, Help: 若要与此按钮中的项目交互，请按下Control-Option-Shift-下箭头键。, Value: on, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=true
+			49 图像 FaviconImageView
+			50 文本 Value: Alfred, ID: UnifiedTabBarButton._titleTextField
+	51 菜单按钮 窗口共享
+52 menu bar
+	53 Safari浏览器
+	54 文件
+	55 编辑
+	56 显示, ID: SafariViewMenu
+	57 历史记录
+	58 书签, ID: SafariBookmarksMenu
+	59 开发
+	60 窗口, ID: SafariWindowMenu
+	61 帮助, ID: SafariHelpMenu
+
+The focused UI element is 5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/inbox

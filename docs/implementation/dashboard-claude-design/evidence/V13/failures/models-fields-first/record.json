@@ -1,0 +1,8 @@
+{
+  "finding": "P2: images show unpinned opencode/deepseek-v4-flash and focus on Pin; no editor or Save controls. Superseded by pinned opencode-go recapture.",
+  "original_report_line": 45,
+  "original_gallery_line": 63,
+  "original_report_sha256": "d5585551091fee137b10e6247ede2449b828bd354a686c60d8ff3159de9fc2ab",
+  "original_manifest_sha256": "c1ef6ac9c88bc984ac8531dcadacbf01f2d4680947c10e24ba7f9e320f6840e8",
+  "not_valid_form_evidence": true
+}

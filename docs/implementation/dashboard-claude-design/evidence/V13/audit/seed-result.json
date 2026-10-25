@@ -1,0 +1,62 @@
+[
+  {
+    "status": 200,
+    "body": {
+      "schema_version": 1,
+      "process_instance_id": "8df97962246b4614930f5bd285ae2746",
+      "memory_revision": 33,
+      "operation_id": "v13-seed-0",
+      "result": {
+        "operation_id": "v13-seed-0",
+        "action": "save",
+        "kind": "semantic",
+        "status": "saved",
+        "memory_id": "a669fbf9-ce67-4804-82b7-d348be7398e2",
+        "record_version": 1,
+        "affected_count": 1,
+        "committed_at": "2026-10-25T05:49:49.337304+00:00"
+      },
+      "forgetting": null
+    }
+  },
+  {
+    "status": 200,
+    "body": {
+      "schema_version": 1,
+      "process_instance_id": "8df97962246b4614930f5bd285ae2746",
+      "memory_revision": 46,
+      "operation_id": "v13-seed-1",
+      "result": {
+        "operation_id": "v13-seed-1",
+        "action": "save",
+        "kind": "semantic",
+        "status": "saved",
+        "memory_id": "fa011d9a-459a-49b3-86a3-9d0bb37dcfc2",
+        "record_version": 1,
+        "affected_count": 1,
+        "committed_at": "2026-10-25T05:49:49.355619+00:00"
+      },
+      "forgetting": null
+    }
+  },
+  {
+    "status": 200,
+    "body": {
+      "schema_version": 1,
+      "process_instance_id": "8df97962246b4614930f5bd285ae2746",
+      "memory_revision": 59,
+      "operation_id": "v13-seed-2",
+      "result": {
+        "operation_id": "v13-seed-2",
+        "action": "save",
+        "kind": "semantic",
+        "status": "saved",
+        "memory_id": "43743d91-9f80-4c85-81e1-7d16e8c66e25",
+        "record_version": 1,
+        "affected_count": 1,
+        "committed_at": "2026-10-25T05:49:49.372556+00:00"
+      },
+      "forgetting": null
+    }
+  }
+]

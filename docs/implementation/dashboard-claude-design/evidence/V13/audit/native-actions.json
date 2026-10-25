@@ -1,0 +1,103 @@
+[
+  {
+    "page": "overview",
+    "action": "按钮 刷新全部来源",
+    "before": "\t\t\t\t\t\t16 按钮 刷新全部来源",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/overview",
+    "result": "PASS",
+    "evidence": "native/native-200-overview-action.txt"
+  },
+  {
+    "page": "inbox",
+    "action": "按钮 刷新会话",
+    "before": "\t\t\t\t\t\t\t27 按钮 刷新会话",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/inbox",
+    "result": "PASS",
+    "evidence": "native/native-200-inbox-action.txt"
+  },
+  {
+    "page": "runs",
+    "action": "展开运行记录明细",
+    "verified": true,
+    "result": "PASS",
+    "evidence": "native/native-200-runs-action.txt"
+  },
+  {
+    "page": "memory",
+    "action": "按钮 搜索",
+    "before": "\t\t\t\t\t\t\t\t\t38 按钮 搜索",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/memory?tab=semantic",
+    "result": "PASS",
+    "evidence": "native/native-200-memory-action.txt"
+  },
+  {
+    "page": "models",
+    "action": "按钮 核对当前模型设置",
+    "before": "\t\t\t\t\t\t17 按钮 核对当前模型设置",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/models",
+    "result": "PASS",
+    "evidence": "native/native-200-models-action.txt"
+  },
+  {
+    "page": "connections",
+    "action": "摘要 端点详情",
+    "before": "\t\t\t\t\t\t\t\t\t30 摘要 端点详情, Value: off",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/connections",
+    "result": "PASS",
+    "evidence": "native/native-200-connections-action.txt"
+  },
+  {
+    "page": "behaviour",
+    "action": "按钮 (collapsed) 查看流程",
+    "before": "\t\t\t\t\t\t\t\t22 按钮 (collapsed) 查看流程, Secondary Actions: Expand",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/behaviour",
+    "result": "PASS",
+    "evidence": "native/native-200-behaviour-action.txt"
+  },
+  {
+    "page": "tools",
+    "action": "按钮 (collapsed) 展开详情",
+    "before": "\t\t\t\t\t\t\t\t40 按钮 (collapsed) 展开详情, Secondary Actions: Expand",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/tools",
+    "result": "PASS",
+    "evidence": "native/native-200-tools-action.txt"
+  },
+  {
+    "page": "ops",
+    "action": "按钮 刷新账目",
+    "before": "\t\t\t\t\t\t\t60 按钮 刷新账目",
+    "after_route": "\t\t\t\t5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/ops",
+    "result": "FAIL_FIRST_QUOTA",
+    "evidence": "failures/native-200-ops-action.txt"
+  },
+  {
+    "page": "ops",
+    "origin": "http://127.0.0.1:18365",
+    "action": "刷新账目",
+    "verified": "fixed snapshot with exact USD 1.25, estimated USD 0.00745 and unknown 2; no snapshot_quota",
+    "replaces": "first-ops-quota",
+    "result": "PASS",
+    "evidence": "native/native-200-ops-action.txt"
+  },
+  {
+    "page": "database",
+    "action": "输入并执行 SELECT subject, fact FROM diag_facts LIMIT 20",
+    "result": "PASS",
+    "evidence": "native/native-200-database-query.txt"
+  },
+  {
+    "page": "run-detail",
+    "action": "查看真实 Run 摘要与过程，定位 MainBar",
+    "result": "PASS",
+    "evidence": "native/native-200-run-detail.txt"
+  },
+  {
+    "page": "mainbar",
+    "action": "编辑未发送长草稿；局部滚动到已保存和查看运行；清空草稿",
+    "result": "PASS",
+    "evidence": [
+      "native/native-200-mainbar-draft.txt",
+      "native/native-200-mainbar-status.txt"
+    ]
+  }
+]

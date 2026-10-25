@@ -1,0 +1,103 @@
+- navigation:
+  - generic: Syrup
+  - generic: v0.9 · 本地
+  - generic: claude-sonnet-4-5
+  - generic: 127.0.0.1:9049
+  - generic: SYSTEM
+  - link "Overview":
+    - /url: "#"
+    - generic: Overview
+  - link "Loop 48":
+    - /url: "#"
+    - generic: Loop
+    - generic: "48"
+  - link "Memory 126" [active]:
+    - /url: "#"
+    - generic: Memory
+    - generic: "126"
+  - link "Graph on":
+    - /url: "#"
+    - generic: Graph
+    - generic: "on"
+  - link "Ops pass":
+    - /url: "#"
+    - generic: Ops
+    - generic: pass
+  - generic: DATA
+  - link "Tools 14":
+    - /url: "#"
+    - generic: Tools
+    - generic: "14"
+  - link "Database state.db":
+    - /url: "#"
+    - generic: Database
+    - generic: state.db
+  - button "中文"
+  - button "EN"
+  - text: ~/.syrup/state.db · 1.4 MB
+  - text: traces/2026-08-17.jsonl
+- main:
+  - generic: 三种记忆 + 闸门 + 整理
+  - heading "Memory" [level=1]
+  - generic: 语义（什么是真的）、情节（发生过什么）、程序（这件事该怎么做）—— 都可以直接编辑。
+  - generic: "live · turn #48"
+  - button "semantic"
+  - button "episodic"
+  - button "skills"
+  - button "SOUL.md"
+  - generic: "126"
+  - generic: semantic · 事实
+  - generic: "34"
+  - generic: episodic · 事件
+  - generic: "3"
+  - generic: procedural · 技能
+  - generic: SEMANTIC · facts
+  - generic: 什么是真的 —— 可查询的源头在 state.db
+  - textbox "搜索记忆…"
+  - generic: Alex 更喜欢上午开会
+  - generic: preference
+  - generic: 2 天前
+  - generic: 编辑
+  - generic: 周六 08:00 固定去游泳
+  - generic: routine
+  - generic: 3 天前
+  - generic: 编辑
+  - generic: 不喜欢周一开会
+  - generic: preference
+  - generic: 6 天前
+  - generic: 编辑
+  - generic: 用 uv 管理 Python 环境
+  - generic: fact
+  - generic: 1 周前
+  - generic: 编辑
+  - generic: 咖啡只喝手冲，不加奶
+  - generic: preference
+  - generic: 2 周前
+  - generic: 编辑
+  - generic: 妹妹的生日是 11 月 4 日
+  - generic: fact
+  - generic: 3 周前
+  - generic: 编辑
+  - generic: CONSOLIDATION
+  - generic: 每隔 N 轮，一道流程回头读原始对话，把值得留下的沉淀成持久事实。
+  - generic: turn 44 → +2 facts · “Alex 更喜欢上午开会”, “周六 8:00 游泳”
+  - generic: turn 39 → +1 fact · “不喜欢周一开会”
+  - generic: turn 33 → 0 facts · 没有值得留下的东西
+- complementary:
+  - generic: CHAT
+  - generic: loop · think
+  - generic: 记住 Alex 更喜欢上午开会
+  - generic: 好，记下了。以后给你和 Alex 排会我会默认放在上午。
+  - generic: skip
+  - generic: 2 iter
+  - generic: 1.9s
+  - generic: +1 fact
+  - generic: 周五和 Alex 约个碰头
+  - generic: 已排在周五 09:00 —— 用的是你之前告诉我的偏好。
+  - generic: retrieve
+  - generic: 3 iter
+  - generic: 3.4s
+  - generic: create_event
+  - generic: 正在流式输出… 事件同时写进 trace
+  - textbox "跟 Syrup 说点什么…"
+  - button "发送"

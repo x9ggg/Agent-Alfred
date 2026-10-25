@@ -1,0 +1,98 @@
+Window: "Alfred", App: Safari浏览器.
+0 标准窗口 Alfred, ID: SafariWindow?IsSecure=false&UUID=CB718028-8C36-4296-8274-8DC68D5D7ADD, Secondary Actions: Raise
+	1 分离组
+		2 分离器 (disabled, settable, float) -1
+		3 标签页组
+			4 滚动区
+				5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/ops
+					6 container 壳层状态与操作
+						7 按钮 (collapsed) 打开导航, Secondary Actions: Expand
+						8 按钮 (collapsed) 打开主对话, Secondary Actions: Expand
+						9 container 运行与连接摘要
+							10 文本 尚未选择会话
+					11 container
+						12 文本 OPS
+						13 标题 用量账本, Value: 1
+							14 文本 用量账本
+						15 文本 按 Run 查看真实模型用量与费用，保留统计范围和核验依据。
+						16 container 账目筛选
+							17 标题 待查询条件, Value: 2
+								18 文本 待查询条件
+							19 container
+								20 文本 时间范围
+								21 弹出式按钮 (collapsed) 时间范围, Value: 近七个自然日, Secondary Actions: Expand
+							22 container
+								23 文本 IANA 时区
+								24 文本栏 (settable) IANA 时区, Value: Asia/Shanghai
+							25 container
+								26 文本 开始日期（含）
+								27 日期时间区域 开始日期（含）, Value: 2026.10.25
+									28 container
+										29 步进器 (settable, float) 年, Value: 0
+										30 文本 /
+										31 步进器 (settable, float) 月, Value: 0
+										32 文本 /
+										33 步进器 (settable, float) 日, Value: 0
+								34 文本 自定义期间使用当地日期
+							35 container
+								36 文本 结束日期（不含）
+								37 日期时间区域 结束日期（不含）, Value: 2026.10.25
+									38 container
+										39 步进器 (settable, float) 年, Value: 0
+										40 文本 /
+										41 步进器 (settable, float) 月, Value: 0
+										42 文本 /
+										43 步进器 (settable, float) 日, Value: 0
+								44 文本 结束日为排他边界
+							45 container
+								46 文本 会话 ID
+								47 文本栏 (settable) 会话 ID
+							48 container
+								49 文本 运行用途
+								50 弹出式按钮 (collapsed) 运行用途, Value: 全部用途, Secondary Actions: Expand
+							51 container
+								52 文本 工具身份
+								53 文本栏 (settable) 工具身份, Placeholder: 来源与能力身份
+								54 文本 包含匹配工具的完整 Run
+							55 container
+								56 文本 Run ID
+								57 文本栏 (settable) Run ID, Placeholder: 精确 Run ID
+								58 文本 使用完整不透明标识
+							59 文本 筛选只在点击“刷新账目”时应用。
+							60 按钮 刷新账目
+						61 text 刷新失败：snapshot_quota；保留旧内容及筛选。 工具筛选展示包含该工具的完整 Run；模型 USD 与工具服务／单位分列，不能归因给单一工具。
+	62 工具栏
+		63 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			64 按钮 Description: 显示边栏, ID: SidebarButton
+			65 菜单按钮 Description: 标签页组选择器, ID: TabGroupPickerButton?TabGroup=
+		66 container BackForwardSegmentedControl
+			67 按钮 Description: 返回, Help: 显示上一页, ID: BackButton
+			68 按钮 (disabled) Description: 前进, Help: 显示下一页, ID: ForwardButton
+		69 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			70 按钮 页面菜单, ID: AssistantButton
+			71 按钮 将页面添加到阅读列表, ID: OneStepBookmarkingButton
+			72 文本栏 (settable) Description: 智能搜索栏, Value: 127.0.0.1:18363/ops, ID: WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD
+			73 按钮 停止加载此页面, ID: ReloadButton
+		74 按钮 Description: 共享, ID: ShareButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		75 按钮 Description: 新建标签页, ID: NewTabButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		76 按钮 Description: 标签页概览, ID: TabOverviewButton, Secondary Actions: 移到上一项, 从工具栏移除
+	77 标签页组 Description: 标签页栏，2个标签页, ID: TabBar?isSeparate=false
+		78 标签 起始页, Value: off, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=false
+			79 图像 Description: 个人收藏, ID: FaviconImageView
+			80 文本 Value: 起始页, ID: UnifiedTabBarButton._titleTextField
+		81 标签 Alfred, Help: 若要与此按钮中的项目交互，请按下Control-Option-Shift-下箭头键。, Value: on, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=true
+			82 图像 FaviconImageView
+			83 文本 Value: Alfred, ID: UnifiedTabBarButton._titleTextField
+	84 菜单按钮 窗口共享
+85 menu bar
+	86 Safari浏览器
+	87 文件
+	88 编辑
+	89 显示, ID: SafariViewMenu
+	90 历史记录
+	91 书签, ID: SafariBookmarksMenu
+	92 开发
+	93 窗口, ID: SafariWindowMenu
+	94 帮助, ID: SafariHelpMenu
+
+The focused UI element is 13 标题 用量账本, Value: 1

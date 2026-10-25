@@ -1,0 +1,157 @@
+Window: "Alfred", App: Safari浏览器.
+0 标准窗口 Alfred, ID: SafariWindow?IsSecure=false&UUID=CB718028-8C36-4296-8274-8DC68D5D7ADD, Secondary Actions: Raise
+	1 分离组
+		2 分离器 (disabled, settable, float) -1
+		3 标签页组
+			4 滚动区
+				5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/models
+					6 container 壳层状态与操作
+						7 按钮 (collapsed) 打开导航, Secondary Actions: Expand
+						8 按钮 (collapsed) 打开主对话, Secondary Actions: Expand
+						9 container 运行与连接摘要
+							10 文本 尚未选择会话
+					11 container
+						12 文本 MODELS
+						13 标题 模型, Value: 1
+							14 文本 模型
+						15 文本 管理钉选模型与主、辅助模型指派，支持依据与连接观测分别呈现。
+						16 文本 设置 revision 0；单项保存，各项互不代存。
+						17 按钮 核对当前模型设置
+						18 container 模型指派
+							19 container
+								20 标题 模型指派, Value: 2
+									21 文本 模型指派
+								22 文本 辅助小模型用于记忆检索门、Skill 自动选择与消息分类。
+							23 文本 主模型：opencode-go / deepseek-v4-flash
+							24 文本 辅助小模型：跟随主模型
+						25 container 模型候选
+							26 container
+								27 标题 ANTHROPIC, Value: 2
+									28 文本 ANTHROPIC
+								29 文本 连接：未配置
+							30 文本 目录：尚未获取；上次成功 尚无
+							31 按钮 展开此端点
+							32 按钮 刷新目录
+							33 文本 暂无候选；目录尚未获取、失败或为空均不代表当前无指派。
+							34 container
+								35 标题 OPENAI, Value: 2
+									36 文本 OPENAI
+								37 文本 连接：未配置
+							38 文本 目录：尚未获取；上次成功 尚无
+							39 按钮 展开此端点
+							40 按钮 刷新目录
+							41 文本 暂无候选；目录尚未获取、失败或为空均不代表当前无指派。
+							42 container
+								43 标题 XAI, Value: 2
+									44 文本 XAI
+								45 文本 连接：未配置
+							46 文本 目录：尚未获取；上次成功 尚无
+							47 按钮 展开此端点
+							48 按钮 刷新目录
+							49 文本 暂无候选；目录尚未获取、失败或为空均不代表当前无指派。
+							50 container
+								51 标题 DEEPSEEK, Value: 2
+									52 文本 DEEPSEEK
+								53 文本 连接：未配置
+							54 文本 目录：尚未获取；上次成功 尚无
+							55 按钮 展开此端点
+							56 按钮 刷新目录
+							57 文本 暂无候选；目录尚未获取、失败或为空均不代表当前无指派。
+							58 container
+								59 标题 OPENCODE, Value: 2
+									60 文本 OPENCODE
+								61 文本 连接：未配置
+							62 文本 目录：尚未获取；上次成功 尚无
+							63 按钮 展开此端点
+							64 按钮 刷新目录
+							65 container deepseek-v4-flash
+								66 标题 deepseek-v4-flash, Value: 3
+									67 文本 deepseek-v4-flash
+								68 文本 deepseek-v4-flash
+								69 文本 支持状态：支持
+								70 文本 未钉选
+								71 摘要 模型详情, Value: off
+									72 文本 模型详情
+							73 container qwen3.7-max
+								74 标题 qwen3.7-max, Value: 3
+									75 文本 qwen3.7-max
+								76 文本 qwen3.7-max
+								77 文本 支持状态：支持
+								78 文本 未钉选
+								79 摘要 模型详情, Value: off
+									80 文本 模型详情
+							81 container grok-4.6
+								82 标题 grok-4.6, Value: 3
+									83 文本 grok-4.6
+								84 文本 grok-4.6
+								85 文本 支持状态：unsupported_wire_style: responses unsupported_wire_style: responses
+								86 文本 未钉选
+								87 摘要 模型详情, Value: off
+									88 文本 模型详情
+							89 container
+								90 标题 OPENCODE-GO, Value: 2
+									91 文本 OPENCODE-GO
+								92 文本 连接：未配置
+							93 文本 目录：尚未获取；上次成功 尚无
+							94 按钮 展开此端点
+							95 按钮 刷新目录
+							96 container deepseek-v4-flash
+								97 标题 deepseek-v4-flash, Value: 3
+									98 文本 deepseek-v4-flash
+								99 文本 deepseek-v4-flash
+								100 文本 支持状态：支持
+								101 文本 已钉选 · 当前主模型
+								102 摘要 模型详情, Value: off
+									103 文本 模型详情
+							104 container qwen3.7-max
+								105 标题 qwen3.7-max, Value: 3
+									106 文本 qwen3.7-max
+								107 文本 qwen3.7-max
+								108 文本 支持状态：支持
+								109 文本 未钉选
+								110 摘要 模型详情, Value: off
+									111 文本 模型详情
+							112 container grok-4.6
+								113 标题 grok-4.6, Value: 3
+									114 文本 grok-4.6
+								115 文本 grok-4.6
+								116 文本 支持状态：unsupported_wire_style: responses unsupported_wire_style: responses
+								117 文本 未钉选
+								118 摘要 模型详情, Value: off
+									119 文本 模型详情
+					120 文本 就绪
+	121 工具栏
+		122 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			123 按钮 Description: 显示边栏, ID: SidebarButton
+			124 菜单按钮 Description: 标签页组选择器, ID: TabGroupPickerButton?TabGroup=
+		125 container BackForwardSegmentedControl
+			126 按钮 Description: 返回, Help: 显示上一页, ID: BackButton
+			127 按钮 (disabled) Description: 前进, Help: 显示下一页, ID: ForwardButton
+		128 container Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+			129 按钮 页面菜单, ID: AssistantButton
+			130 按钮 将页面添加到阅读列表, ID: OneStepBookmarkingButton
+			131 文本栏 (settable) Description: 智能搜索栏, Value: 127.0.0.1:18363/models, ID: WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD
+			132 按钮 重新加载此页面, ID: ReloadButton
+		133 按钮 Description: 共享, ID: ShareButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		134 按钮 Description: 新建标签页, ID: NewTabButton, Secondary Actions: 移到上一项, 移到下一项, 从工具栏移除
+		135 按钮 Description: 标签页概览, ID: TabOverviewButton, Secondary Actions: 移到上一项, 从工具栏移除
+	136 标签页组 Description: 标签页栏，2个标签页, ID: TabBar?isSeparate=false
+		137 标签 起始页, Value: off, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=false
+			138 图像 Description: 个人收藏, ID: FaviconImageView
+			139 文本 Value: 起始页, ID: UnifiedTabBarButton._titleTextField
+		140 标签 Alfred, Help: 若要与此按钮中的项目交互，请按下Control-Option-Shift-下箭头键。, Value: on, Secondary Actions: 关闭标签页, ID: TabBarTab?isNarrow=false&isExpanded=false&tabCount=&isPinned=false&isCluster=false&clusterID=&isActive=true
+			141 图像 FaviconImageView
+			142 文本 Value: Alfred, ID: UnifiedTabBarButton._titleTextField
+	143 菜单按钮 窗口共享
+144 menu bar
+	145 Safari浏览器
+	146 文件
+	147 编辑
+	148 显示, ID: SafariViewMenu
+	149 历史记录
+	150 书签, ID: SafariBookmarksMenu
+	151 开发
+	152 窗口, ID: SafariWindowMenu
+	153 帮助, ID: SafariHelpMenu
+
+The focused UI element is 5 HTML内容 Description: Alfred, URL: 127.0.0.1:18363/models

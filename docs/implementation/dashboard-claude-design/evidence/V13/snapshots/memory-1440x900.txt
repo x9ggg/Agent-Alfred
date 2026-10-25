@@ -1,0 +1,115 @@
+- banner "导航面板":
+  - link "Alfred 本地助手":
+    - /url: /overview
+    - text: Alfred
+    - generic: 本地助手
+  - paragraph:
+    - generic: 已同步
+  - paragraph: 127.0.0.1:18363
+  - navigation "主导航":
+    - paragraph: 工作区
+    - link "总览":
+      - /url: /overview
+    - link "收件箱":
+      - /url: /inbox
+    - link "运行":
+      - /url: /runs
+    - link "记忆":
+      - /url: /memory
+    - paragraph: Agent 配置
+    - link "模型":
+      - /url: /models
+    - link "连接":
+      - /url: /connections
+    - link "行为":
+      - /url: /behaviour
+    - link "工具":
+      - /url: /tools
+    - paragraph: 诊断
+    - link "用量账本":
+      - /url: /ops
+    - link "数据库":
+      - /url: /database
+  - paragraph: 本地优先 · 共享运行宿主
+- main:
+  - paragraph: MEMORY
+  - heading "记忆" [active] [level=1]
+  - paragraph: 维护已保存的语义记忆与情景记忆，查看只读 Skill 目录。
+  - generic "壳层状态与操作":
+    - button "打开主对话" [expanded]
+    - region "运行与连接摘要":
+      - paragraph:
+        - generic: 已同步
+  - tablist "记忆类别":
+    - tab "语义记忆" [selected]
+    - tab "情景记忆"
+    - tab "Skill 目录"
+  - article:
+    - paragraph: "3"
+    - paragraph: 语义记忆 · semantic
+    - paragraph: 当前列表已读取条目数；已到末页。不表示全部条目均允许自动使用，也不证明遗忘清理完成。
+  - article:
+    - paragraph: "0"
+    - paragraph: 情景记忆 · episodic
+    - paragraph: 当前列表已读取条目数；已到末页。不表示全部条目均允许自动使用，也不证明遗忘清理完成。
+  - tabpanel "语义记忆":
+    - heading "语义记忆" [level=2]
+    - paragraph: 已保存的事实与来源；查看详情后可编辑或确认删除。
+    - form "搜索语义记忆":
+      - text: 文本
+      - textbox "文本"
+      - text: 主题（精确匹配）
+      - textbox "主题（精确匹配）"
+      - button "搜索"
+      - button "显示全部"
+    - generic "语义记忆列表":
+      - article:
+        - heading "V13 视觉检查" [level=3]
+        - paragraph: LongContent_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_
+        - button "查看详情"
+        - generic: 版本 1 · 创建：用户手填（Web） · 2026-10-25T05:49:49.372132+00:00 · 最近修改：用户手填（Web） · 2026-10-25T05:49:49.372132+00:00 · 人工保护
+      - article:
+        - heading "V13 视觉检查" [level=3]
+        - paragraph: 关键结局、记录状态和连接观测分别表达，长内容保留完整。
+        - button "查看详情"
+        - generic: 版本 1 · 创建：用户手填（Web） · 2026-10-25T05:49:49.354488+00:00 · 最近修改：用户手填（Web） · 2026-10-25T05:49:49.354488+00:00 · 人工保护
+      - article:
+        - heading "V13 视觉检查" [level=3]
+        - paragraph: 跨页视觉验收使用独立临时状态目录，所有模型响应来自离线 fixture。
+        - button "查看详情"
+        - generic: 版本 1 · 创建：用户手填（Web） · 2026-10-25T05:49:49.336726+00:00 · 最近修改：用户手填（Web） · 2026-10-25T05:49:49.336726+00:00 · 人工保护
+    - button "新建语义记忆"
+  - heading "记忆维护" [level=2]
+  - heading "操作回执／遗忘进度" [level=2]:
+    - button "操作回执／遗忘进度": 操作回执／遗忘进度 ＋
+  - paragraph: 本标签页尚无记忆操作。
+  - heading "提炼队列" [level=2]:
+    - button "提炼队列": 提炼队列 ＋
+  - paragraph: 当前队列页 1 · 2 个会话／0 个批次 · 本页无批次 · 当前筛选已到末页；不是全局待办总数。
+  - heading "检索统计" [level=2]:
+    - button "检索统计": 检索统计 ＋
+  - paragraph: 已读取 · 全部会话 · [2026-10-18T05:50:42.156046+00:00, 2026-10-25T05:50:42.156046+00:00)
+  - heading "Markdown 镜像" [level=2]:
+    - button "Markdown 镜像": Markdown 镜像 ＋
+  - paragraph: 事实：已同步并核验；情景：已同步并核验
+- region "MainBar":
+  - heading "主对话" [level=2]
+  - generic: 已同步
+  - button "收起主对话"
+  - generic: 会话
+  - button "新建会话"
+  - region "主对话":
+    - article:
+      - paragraph: V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。
+      - paragraph: 离线模型回复
+      - paragraph: Skill 已降级：部分流程未使用或选择器不可用；请查看运行详情中的本次输入。
+      - generic: 已保存
+      - link "查看运行":
+        - /url: /runs/2b8e02e9696747fc88ad6c1e1a3ce6d1
+  - generic: 消息
+  - textbox "消息":
+    - /placeholder: 写下消息；/skills 指定流程…
+  - button "发送" [disabled]
+  - paragraph: Enter 发送 · Shift+Enter 换行
+- status
+- alert

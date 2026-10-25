@@ -1,0 +1,110 @@
+- navigation:
+  - generic: Syrup
+  - generic: v0.9 · 本地
+  - generic: claude-sonnet-4-5
+  - generic: 127.0.0.1:9049
+  - generic: SYSTEM
+  - link "Overview":
+    - /url: "#"
+    - generic: Overview
+  - link "Loop 48":
+    - /url: "#"
+    - generic: Loop
+    - generic: "48"
+  - link "Memory 126":
+    - /url: "#"
+    - generic: Memory
+    - generic: "126"
+  - link "Graph on":
+    - /url: "#"
+    - generic: Graph
+    - generic: "on"
+  - link "Ops pass" [active]:
+    - /url: "#"
+    - generic: Ops
+    - generic: pass
+  - generic: DATA
+  - link "Tools 14":
+    - /url: "#"
+    - generic: Tools
+    - generic: "14"
+  - link "Database state.db":
+    - /url: "#"
+    - generic: Database
+    - generic: state.db
+  - button "中文"
+  - button "EN"
+  - text: ~/.syrup/state.db · 1.4 MB
+  - text: traces/2026-08-17.jsonl
+- main:
+  - generic: 拿证据，不拿感觉
+  - heading "Ops" [level=1]
+  - generic: 确定性测试和 LLM 裁判分开跑，release gate 守在上线之前。
+  - generic: "live · turn #48"
+  - generic: DETERMINISTIC
+  - generic: 100%
+  - generic: 68 / 68
+  - generic: 该调的工具调了吗 —— 0 或 1，没有模型打分
+  - generic: JUDGE
+  - generic: threshold 7.0
+  - generic: 8.4 / 10
+  - generic: 回复好不好 —— 由裁判模型打分
+  - generic: RELEASE GATE
+  - generic: pass
+  - generic: make gate
+  - generic: 两套测试都必须过，才能发布
+  - generic: SLOWEST TURNS
+  - generic: 轮次
+  - generic: latency
+  - generic: cost
+  - generic: tools
+  - generic: 搜一下世界杯还没打的比赛，都加进日历
+  - generic: 11.4s
+  - generic: $0.041
+  - generic: search_web, create_event ×4
+  - generic: 帮我梳理这一周
+  - generic: 7.8s
+  - generic: $0.028
+  - generic: read_calendar, read_mail
+  - generic: 把上周的复盘写成技能
+  - generic: 6.1s
+  - generic: $0.019
+  - generic: create_skill
+  - generic: 周六安排个游泳
+  - generic: 4.1s
+  - generic: $0.007
+  - generic: create_event
+  - generic: COST · usage.jsonl
+  - generic: 近 14 天 · 由 token 估算
+  - generic: "04"
+  - generic: "05"
+  - generic: "06"
+  - generic: "07"
+  - generic: "08"
+  - generic: "09"
+  - generic: "10"
+  - generic: "11"
+  - generic: "12"
+  - generic: "13"
+  - generic: "14"
+  - generic: "15"
+  - generic: "16"
+  - generic: "17"
+- complementary:
+  - generic: CHAT
+  - generic: loop · act
+  - generic: 记住 Alex 更喜欢上午开会
+  - generic: 好，记下了。以后给你和 Alex 排会我会默认放在上午。
+  - generic: skip
+  - generic: 2 iter
+  - generic: 1.9s
+  - generic: +1 fact
+  - generic: 周五和 Alex 约个碰头
+  - generic: 已排在周五 09:00 —— 用的是你之前告诉我的偏好。
+  - generic: retrieve
+  - generic: 3 iter
+  - generic: 3.4s
+  - generic: create_event
+  - generic: 正在流式输出… 事件同时写进 trace
+  - textbox "跟 Syrup 说点什么…"
+  - button "发送"

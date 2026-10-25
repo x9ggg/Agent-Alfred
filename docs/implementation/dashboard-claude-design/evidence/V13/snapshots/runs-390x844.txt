@@ -1,0 +1,44 @@
+- generic "壳层状态与操作":
+  - button "打开导航"
+  - button "打开主对话"
+  - region "运行与连接摘要":
+    - paragraph:
+      - generic: 已同步
+- main:
+  - paragraph: RUNS
+  - heading "运行" [active] [level=1]
+  - paragraph: 查看会话运行与系统运行的过程、来源和用量证据。
+  - region "运行列表":
+    - heading "运行记录" [level=2]
+    - combobox "运行筛选":
+      - option "全部" [selected]
+      - option "会话运行"
+      - option "系统运行"
+    - table "运行记录":
+      - rowgroup
+      - rowgroup:
+        - row "输入预览 V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。 展开预览 结果 回复完成 记录 已保存 耗时 <1 s Run ID 2b8e02e9696747fc88ad6c1e1a3ce6d1 用途 普通聊天（chat） 所属分组 会话运行 查看运行":
+          - cell "输入预览 V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。 展开预览 结果 回复完成 记录 已保存 耗时 <1 s Run ID 2b8e02e9696747fc88ad6c1e1a3ce6d1 用途 普通聊天（chat） 所属分组 会话运行":
+            - term: 输入预览
+            - definition: V13 跨页视觉验收：核对长内容换行、结局与记录状态；LongIdentifier_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ。
+            - button "展开预览"
+            - term: 结果
+            - definition: 回复完成
+            - term: 记录
+            - definition: 已保存
+            - term: 耗时
+            - definition: <1 s
+            - term: Run ID
+            - definition: 2b8e02e9696747fc88ad6c1e1a3ce6d1
+            - term: 用途
+            - definition: 普通聊天（chat）
+            - term: 所属分组
+            - definition: 会话运行
+            - generic "运行记录明细"
+          - cell "查看运行":
+            - link "查看运行":
+              - /url: /runs/2b8e02e9696747fc88ad6c1e1a3ce6d1?filter=all
+    - status: 读取于 13:53:42
+    - button "刷新运行"
+- status
+- alert

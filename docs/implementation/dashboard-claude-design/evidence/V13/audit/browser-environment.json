@@ -1,0 +1,9 @@
+{
+  "browser": "Codex in-app browser via cua",
+  "nativeBrowser": "Safari on macOS",
+  "browserVersion": "not exposed by the browser tool",
+  "devicePixelRatio": 1,
+  "height": 800,
+  "reducedMotion": false,
+  "width": 320
+}
