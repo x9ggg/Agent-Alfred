@@ -133,12 +133,13 @@ test('two tab conflicts require a fresh applicable comparison and retain the fro
   } finally {await other.close();await server.close();}
 });
 
-for(const missing of ['settings baseline','process identity'])test(`a restored edit without its ${missing} requires explicit comparison and adoption`,async({page})=>{
+for(const missing of ['settings baseline','process identity','current process'])test(`a restored edit without its ${missing} requires explicit comparison and adoption`,async({page},testInfo)=>{
   const server=await memoryServer();
   try {
     const {form}=await setup(page,server);
     await form.getByRole('textbox',{name:'端点显示名',exact:true}).fill('旧版本保留草稿');
-    await page.addInitScript(missing=>{
+    if(missing==='current process')await server.restart();
+    else await page.addInitScript(missing=>{
       const key='alfred.endpoint-edit.v1',saved=JSON.parse(sessionStorage.getItem(key));
       if(missing==='settings baseline'){saved.version=1;delete saved.baselineRevision;}
       else delete saved.instance;
@@ -148,11 +149,18 @@ for(const missing of ['settings baseline','process identity'])test(`a restored e
     await expect(form.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('旧版本保留草稿');
     const save=form.getByRole('button',{name:'保存端点修改',exact:true});
     await expect(save).toBeDisabled();
-    await form.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).click();
+    if(missing==='settings baseline')for(const [width,height] of [[1440,900],[320,800]]){
+      await page.setViewportSize({width,height});await form.scrollIntoViewIfNeeded();
+      const path=testInfo.outputPath(`edit-legacy-baseline-${width}x${height}.png`);
+      await page.screenshot({path,fullPage:true});await testInfo.attach(`edit-legacy-${width}`,{path,contentType:'image/png'});
+    }
+    await form.getByRole('button',{name:'核对当前版本并保留草稿',exact:true}).focus();
+    await page.keyboard.press('Enter');
     const adopt=form.getByRole('button',{name:'采用当前版本并继续编辑',exact:true});
     await expect(adopt).toBeEnabled();await expect(save).toBeDisabled();
-    await adopt.click();await expect(save).toBeEnabled();
-    await save.click();await expect(form.getByRole('status')).toContainText('已确认保存');
+    await adopt.focus();await page.keyboard.press('Enter');await expect(save).toBeEnabled();
+    await save.focus();await page.keyboard.press('Enter');await expect(form.getByRole('status')).toContainText('已确认保存');
+    await expect(form.getByRole('status')).toBeFocused();
     await expect(form.getByRole('textbox',{name:'端点显示名',exact:true})).toHaveValue('旧版本保留草稿');
   } finally {await server.close();}
 });
