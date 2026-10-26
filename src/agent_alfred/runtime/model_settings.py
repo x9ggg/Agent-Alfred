@@ -10,21 +10,44 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
 
+from agent_alfred.endpoint_definitions import (
+    CreationReceipt,
+    CustomEndpoint,
+    DeletedEndpoint,
+    InvalidEndpointDefinition,
+    create_request_id,
+    custom_endpoint_id,
+    parse_definition,
+)
 from agent_alfred.model import ModelRef
 from agent_alfred.pricing import BILLING, UserPriceOverride
 from agent_alfred.settings import DEFAULT_ENDPOINT_ID, DEFAULT_MODEL_ID
 
-CURRENT_SCHEMA_VERSION = 1
-SettingsStatus = Literal["ok", "settings_invalid", "settings_schema_newer"]
+CURRENT_SCHEMA_VERSION = 2
+MAX_SETTINGS_BYTES = 1024 * 1024
+SettingsStatus = Literal[
+    "ok", "settings_invalid", "settings_schema_newer", "settings_write_uncertain"
+]
 
 
 class ModelSettingsError(Exception):
     """A settings load or mutate that must not write."""
 
-    def __init__(self, code: str, cause: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        cause: str | None = None,
+        *,
+        save_state: str = "not_saved",
+        application_state: str = "not_applied",
+        **details,
+    ):
         super().__init__(code if cause is None else f"{code}:{cause}")
         self.code = code
         self.cause = cause
+        self.save_state = save_state
+        self.application_state = application_state
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -53,6 +76,9 @@ class ModelSettingsSnapshot:
     pins: tuple[PinRecord, ...]
     assignments: Assignments
     status: SettingsStatus = "ok"
+    custom_endpoints: tuple[CustomEndpoint, ...] = ()
+    deleted_endpoints: tuple[DeletedEndpoint, ...] = ()
+    create_receipts: tuple[CreationReceipt, ...] = ()
 
     def pin(self, endpoint_id: str, model_id: str) -> PinRecord | None:
         key = (endpoint_id, model_id)
@@ -60,6 +86,44 @@ class ModelSettingsSnapshot:
             if record.key == key:
                 return record
         return None
+
+    def endpoint(self, endpoint_id: str) -> CustomEndpoint | None:
+        return next(
+            (row for row in self.custom_endpoints if row.endpoint_id == endpoint_id),
+            None,
+        )
+
+    def receipt(self, request_id: str) -> CreationReceipt | None:
+        return next(
+            (row for row in self.create_receipts if row.request_id == request_id), None
+        )
+
+    def deletion_blockers(self, endpoint_id: str) -> list[dict]:
+        return endpoint_deletion_blockers(self, endpoint_id)
+
+
+def endpoint_deletion_blockers(snapshot, endpoint_id: str) -> list[dict]:
+    """Explain every pin and explicit assignment, using the write snapshot."""
+    models = dict.fromkeys(
+        row.model_id for row in snapshot.pins if row.endpoint_id == endpoint_id
+    )
+    for slot in ("primary", "retrieval_gate"):
+        ref = getattr(snapshot.assignments, slot)
+        if ref is not None and ref.endpoint_id == endpoint_id:
+            models.setdefault(ref.model_id, None)
+    return [
+        {
+            "model_id": model_id,
+            "pinned": snapshot.pin(endpoint_id, model_id) is not None,
+            "assignment_slots": [
+                slot
+                for slot in ("primary", "retrieval_gate")
+                if (ref := getattr(snapshot.assignments, slot)) is not None
+                and (ref.endpoint_id, ref.model_id) == (endpoint_id, model_id)
+            ],
+        }
+        for model_id in models
+    ]
 
 
 @dataclass(frozen=True)
@@ -95,6 +159,46 @@ def _validate_snapshot(snapshot: ModelSettingsSnapshot) -> None:
     gate = snapshot.assignments.retrieval_gate
     if gate is not None and _ref_key(gate) not in keys:
         raise ModelSettingsError("settings_invalid")
+    try:
+        for row in (*snapshot.custom_endpoints, *snapshot.deleted_endpoints):
+            custom_endpoint_id(row.endpoint_id)
+        for row in snapshot.create_receipts:
+            custom_endpoint_id(row.endpoint_id)
+            create_request_id(row.request_id)
+    except InvalidEndpointDefinition as exc:
+        raise ModelSettingsError("settings_invalid") from exc
+    active = [row.endpoint_id for row in snapshot.custom_endpoints]
+    deleted = [row.endpoint_id for row in snapshot.deleted_endpoints]
+    requests = [row.request_id for row in snapshot.create_receipts]
+    identities = active + deleted
+    if len(set(identities)) != len(identities) or len(set(requests)) != len(requests):
+        raise ModelSettingsError("settings_invalid")
+    if any(row.endpoint_id not in identities for row in snapshot.create_receipts):
+        raise ModelSettingsError("settings_invalid")
+    if set(identities) != {row.endpoint_id for row in snapshot.create_receipts}:
+        raise ModelSettingsError("settings_invalid")
+    if len(snapshot.create_receipts) != len(identities):
+        raise ModelSettingsError("settings_invalid")
+    if any(pin.endpoint_id in deleted for pin in snapshot.pins):
+        raise ModelSettingsError("settings_invalid")
+    try:
+        for row in (*snapshot.custom_endpoints, *snapshot.deleted_endpoints):
+            custom_endpoint_id(row.endpoint_id)
+            if type(row.endpoint_revision) is not int or row.endpoint_revision < 1:
+                raise ModelSettingsError("settings_invalid")
+        for row in snapshot.custom_endpoints:
+            if parse_definition(row.definition.public()) != row.definition:
+                raise ModelSettingsError("settings_invalid")
+        for row in snapshot.create_receipts:
+            create_request_id(row.request_id)
+            if (
+                type(row.definition_fingerprint) is not str
+                or len(row.definition_fingerprint) != 64
+                or any(c not in "0123456789abcdef" for c in row.definition_fingerprint)
+            ):
+                raise ModelSettingsError("settings_invalid")
+    except InvalidEndpointDefinition as exc:
+        raise ModelSettingsError("settings_invalid") from exc
 
 
 def _decimal_field(raw: object) -> Decimal:
@@ -169,7 +273,17 @@ def _parse_payload(payload: dict[str, Any]) -> ModelSettingsSnapshot:
         raise ModelSettingsError("settings_invalid")
     if schema_version > CURRENT_SCHEMA_VERSION:
         raise ModelSettingsError("settings_schema_newer")
-    if schema_version != CURRENT_SCHEMA_VERSION:
+    if schema_version not in {1, CURRENT_SCHEMA_VERSION}:
+        raise ModelSettingsError("settings_invalid")
+    if schema_version == 2 and set(payload) != {
+        "schema_version",
+        "revision",
+        "pins",
+        "assignments",
+        "custom_endpoints",
+        "deleted_endpoints",
+        "create_receipts",
+    }:
         raise ModelSettingsError("settings_invalid")
     revision = payload.get("revision")
     if type(revision) is not int or revision < 1:
@@ -189,9 +303,61 @@ def _parse_payload(payload: dict[str, Any]) -> ModelSettingsSnapshot:
         revision=revision,
         pins=pins,
         assignments=Assignments(primary=primary, retrieval_gate=gate),
+        **(_parse_endpoint_collections(payload) if schema_version == 2 else {}),
     )
     _validate_snapshot(snapshot)
     return snapshot
+
+
+def _parse_endpoint_collections(payload: dict) -> dict:
+    fields = ("custom_endpoints", "deleted_endpoints", "create_receipts")
+    if any(type(payload.get(name)) is not list for name in fields):
+        raise ModelSettingsError("settings_invalid")
+    try:
+        active = []
+        for row in payload["custom_endpoints"]:
+            if not isinstance(row, dict) or set(row) != {
+                "endpoint_id",
+                "endpoint_revision",
+                "definition",
+            }:
+                raise ModelSettingsError("settings_invalid")
+            active.append(
+                CustomEndpoint(
+                    custom_endpoint_id(row["endpoint_id"]),
+                    row["endpoint_revision"],
+                    parse_definition(row["definition"]),
+                )
+            )
+        deleted = []
+        for row in payload["deleted_endpoints"]:
+            if (
+                not isinstance(row, dict)
+                or set(row)
+                != {"endpoint_id", "endpoint_revision", "display_name", "deleted_at"}
+                or any(
+                    type(row.get(key)) is not str or not row[key].strip()
+                    for key in ("display_name", "deleted_at")
+                )
+            ):
+                raise ModelSettingsError("settings_invalid")
+            deleted.append(DeletedEndpoint(**row))
+        receipts = []
+        for row in payload["create_receipts"]:
+            if not isinstance(row, dict) or set(row) != {
+                "request_id",
+                "definition_fingerprint",
+                "endpoint_id",
+            }:
+                raise ModelSettingsError("settings_invalid")
+            receipts.append(CreationReceipt(**row))
+        return dict(
+            custom_endpoints=tuple(active),
+            deleted_endpoints=tuple(deleted),
+            create_receipts=tuple(receipts),
+        )
+    except (InvalidEndpointDefinition, TypeError, KeyError) as exc:
+        raise ModelSettingsError("settings_invalid") from exc
 
 
 def _dump_price(override: UserPriceOverride | None) -> dict[str, str] | None:
@@ -237,6 +403,31 @@ def _dump_snapshot(snapshot: ModelSettingsSnapshot) -> bytes:
                 else _dump_ref(snapshot.assignments.retrieval_gate)
             ),
         },
+        "custom_endpoints": [
+            {
+                "endpoint_id": row.endpoint_id,
+                "endpoint_revision": row.endpoint_revision,
+                "definition": row.definition.public(),
+            }
+            for row in snapshot.custom_endpoints
+        ],
+        "deleted_endpoints": [
+            {
+                "endpoint_id": row.endpoint_id,
+                "endpoint_revision": row.endpoint_revision,
+                "display_name": row.display_name,
+                "deleted_at": row.deleted_at,
+            }
+            for row in snapshot.deleted_endpoints
+        ],
+        "create_receipts": [
+            {
+                "request_id": row.request_id,
+                "definition_fingerprint": row.definition_fingerprint,
+                "endpoint_id": row.endpoint_id,
+            }
+            for row in snapshot.create_receipts
+        ],
     }
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
@@ -262,6 +453,11 @@ class ModelSettingsStore:
 
     def load(self) -> ModelSettingsSnapshot:
         with self._lock:
+            if (
+                self._snapshot is not None
+                and self._snapshot.status == "settings_write_uncertain"
+            ):
+                return self._snapshot
             return self._load_locked()
 
     def snapshot(self) -> ModelSettingsSnapshot:
@@ -277,15 +473,26 @@ class ModelSettingsStore:
     ) -> ModelSettingsSnapshot:
         with self._lock:
             current = (
-                self._snapshot
-                if self._snapshot is not None
-                else self._load_locked()
+                self._snapshot if self._snapshot is not None else self._load_locked()
             )
             if current.status != "ok":
-                raise ModelSettingsError(current.status)
+                raise ModelSettingsError(
+                    current.status,
+                    save_state="unknown"
+                    if current.status == "settings_write_uncertain"
+                    else "not_saved",
+                    application_state="unknown"
+                    if current.status == "settings_write_uncertain"
+                    else "not_applied",
+                )
             if expected_revision != current.revision:
                 raise ModelSettingsError("settings_conflict", "stale_revision")
-            disk = self._read_fingerprint()
+            try:
+                disk = self._read_fingerprint()
+            except (ValueError, OSError) as exc:
+                raise ModelSettingsError(
+                    "settings_write_failed", "settings_unreadable"
+                ) from exc
             if disk != self._fingerprint:
                 raise ModelSettingsError("settings_conflict", "external_change")
             proposed = transform(current)
@@ -301,17 +508,41 @@ class ModelSettingsStore:
             )
             _validate_snapshot(next_snapshot)
             payload = _dump_snapshot(next_snapshot)
-            self._fingerprint = self._write_atomic(payload, self._fingerprint)
-            self._snapshot = next_snapshot
+            if len(payload) > MAX_SETTINGS_BYTES:
+                raise ModelSettingsError("settings_write_failed", "settings_too_large")
+            # Publish only the old data until durability is confirmed, and
+            # retain a conservative fence if a caller loses the writer's
+            # return edge after replacement (including process control).
+            self._snapshot = replace(current, status="settings_write_uncertain")
+            try:
+                self._fingerprint = self._write_atomic(payload, self._fingerprint)
+                self._snapshot = next_snapshot
+            except BaseException as exc:
+                if getattr(exc, "save_state", None) == "not_saved" or isinstance(
+                    exc, ModelSettingsError
+                ):
+                    self._snapshot = current
+                else:
+                    self._snapshot = replace(current, status="settings_write_uncertain")
+                if not isinstance(exc, Exception) or isinstance(
+                    exc, ModelSettingsError
+                ):
+                    raise
+                unknown = self._snapshot.status == "settings_write_uncertain"
+                raise ModelSettingsError(
+                    "settings_write_failed",
+                    save_state="unknown" if unknown else "not_saved",
+                    application_state="unknown" if unknown else "not_applied",
+                ) from exc
             return next_snapshot
 
     def _load_locked(self) -> ModelSettingsSnapshot:
-        raw, fingerprint = self._read_bytes()
-        self._fingerprint = fingerprint
-        if raw is None:
-            self._snapshot = _first_snapshot()
-            return self._snapshot
         try:
+            raw, fingerprint = self._read_bytes()
+            self._fingerprint = fingerprint
+            if raw is None:
+                self._snapshot = _first_snapshot()
+                return self._snapshot
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ModelSettingsError("settings_invalid")
@@ -323,10 +554,55 @@ class ModelSettingsStore:
                 else "settings_invalid"
             )
             snapshot = replace(_first_snapshot(), status=status)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        except UnicodeDecodeError, json.JSONDecodeError, ValueError, OSError, TypeError:
             snapshot = replace(_first_snapshot(), status="settings_invalid")
         self._snapshot = snapshot
         return snapshot
+
+    def creation_receipt(
+        self,
+        request_id: str,
+        *,
+        for_mutation: bool = False,
+    ) -> CreationReceipt | None:
+        """A receipt must be based on a readable, still-owned durable snapshot."""
+        with self._lock:
+            current = self.snapshot()
+            try:
+                if current.status != "ok":
+                    raise ModelSettingsError("create_receipt_unavailable")
+                if self._read_fingerprint() != self._fingerprint:
+                    raise ModelSettingsError(
+                        "settings_conflict"
+                        if for_mutation
+                        else "create_receipt_unavailable",
+                        "external_change",
+                    )
+            except (OSError, ValueError) as exc:
+                raise ModelSettingsError(
+                    "settings_write_failed"
+                    if for_mutation
+                    else "create_receipt_unavailable",
+                    "settings_unreadable",
+                ) from exc
+            return current.receipt(request_id)
+
+    def checked_snapshot(self) -> ModelSettingsSnapshot:
+        """A target read must never turn an unowned/stale file into not_found."""
+        with self._lock:
+            current = self.snapshot()
+            try:
+                if current.status != "ok":
+                    raise ModelSettingsError("endpoint_identity_unavailable")
+                if self._read_fingerprint() != self._fingerprint:
+                    raise ModelSettingsError(
+                        "endpoint_identity_unavailable", "external_change"
+                    )
+            except (OSError, ValueError) as exc:
+                raise ModelSettingsError(
+                    "endpoint_identity_unavailable", "settings_unreadable"
+                ) from exc
+            return current
 
     def _read_bytes(self) -> tuple[bytes | None, _Fingerprint]:
         from agent_alfred.atomic_config import read_bytes

@@ -1,11 +1,13 @@
 """Table-driven assembly of the two supported wire codecs."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
-from agent_alfred.endpoints import ModelRoute, list_endpoints, resolve_model
+from agent_alfred.endpoint_resolution import EndpointRegistry
+from agent_alfred.endpoints import ModelRoute, resolve_model
 from agent_alfred.model import EndpointUnconfigured, ModelRef, ModelUnsupported
 from agent_alfred.request_headers import opencode_headers
-from agent_alfred.resource_rollback import ResumableRollback
+from agent_alfred.resource_rollback import ConstructionOwner, ResumableRollback
 from agent_alfred.retry import RetryPolicy, SystemSleeper
 from agent_alfred.runtime.transport import VersionedTransportPool
 from agent_alfred.stream_fallback import StreamFallback
@@ -64,12 +66,14 @@ class EndpointClientFactory:
         max_retries=1,
     ):
         self._clock = clock
-        self._endpoints = list_endpoints() if endpoints is None else tuple(endpoints)
+        self.endpoint_registry = EndpointRegistry(endpoints)
+        self._endpoints = self.endpoint_registry.rows()
         self.support_overrides = support_overrides or SupportOverrides()
         self._http_client = http_client
         self._max_retries = max_retries
         self._pool = VersionedTransportPool(
-            self._build_transport, close=lambda client: client.close()
+            self._build_transport, close=lambda client: client.close(),
+            build_owned=self._build_transport,
         )
 
     @property
@@ -91,18 +95,19 @@ class EndpointClientFactory:
         self._pool.close()
 
     def _route(self, snapshot):
-        endpoint = next(
-            (row for row in self._endpoints if row.endpoint_id == snapshot.endpoint_id),
-            None,
-        )
-        if endpoint is None:
+        binding = snapshot.primary_binding
+        if binding is None or binding.endpoint_id != snapshot.endpoint_id:
             raise EndpointUnconfigured("endpoint_unconfigured")
+        if not binding.configured:
+            raise EndpointUnconfigured("endpoint_unconfigured")
+        endpoint = binding.endpoint
         support = resolve_model(
             snapshot.endpoint_id,
             snapshot.model_id,
             wire_style_override=snapshot.wire_style,
-            endpoints=self._endpoints,
+            endpoints=(endpoint,),
             overrides=self.support_overrides,
+            effective_generation=binding.effective_generation,
         )
         if support.support == "unsupported" or support.wire_style not in (
             "openai",
@@ -120,14 +125,32 @@ class EndpointClientFactory:
             )
         return endpoint, route
 
-    def _build_transport(self, snapshot):
+    def _build_transport(self, snapshot, *, _rollback=None):
         from agent_alfred.attempt_io import install_http_boundary
 
         endpoint, route = self._route(snapshot)
+        custom = snapshot.primary_binding.origin == "custom"
+        owner = ConstructionOwner(_rollback)
         options = dict(
-            base_url=endpoint.base_url, api_key=snapshot.api_key, max_retries=0
+            base_url=endpoint.base_url,
+            # An explicit SDK-only sentinel prevents credential discovery.
+            # The final custom HTTP boundary removes it for none auth.
+            api_key=snapshot.primary_binding.api_key or "alfred-no-auth",
+            max_retries=0,
         )
-        if self._http_client is not None:
+        if custom:
+            from agent_alfred.custom_http import custom_http_client
+
+            try:
+                options["http_client"] = custom_http_client(
+                    snapshot.primary_binding, style=route.style, path=route.path,
+                    rollback=owner.rollback,
+                    mock_transport=None if self._http_client is None
+                    else self._http_client._transport,
+                )
+            except BaseException as failure:
+                owner.fail(failure)
+        elif self._http_client is not None:
             options["http_client"] = self._http_client
         if route.style == "openai":
             from openai import OpenAI, Stream
@@ -144,28 +167,66 @@ class EndpointClientFactory:
                             self.completed = True
                         yield event
 
-            return _RouteClient(
-                OpenAI(**options),
+            sdk_type, response_type = OpenAI, ChatCompletion
+            stream_type = TerminalStream
+            if custom:
+                options.update(admin_api_key="", organization="", project="",
+                               webhook_secret="")
+        else:
+            from anthropic import Anthropic, Stream
+            from anthropic.types import Message, RawMessageStreamEvent
+
+            sdk_type, response_type = Anthropic, Message
+            stream_type = Stream[RawMessageStreamEvent]
+            options["auth_token"] = None
+        try:
+            if custom:
+                # Own the SDK shell before __init__ can fail after accepting
+                # the pre-owned HTTP client. Its close is borrowed here; the
+                # HTTP client and transport remain independently retryable.
+                sdk = sdk_type.__new__(sdk_type)
+                owner.rollback.own(
+                    sdk, lambda: sdk.close() if hasattr(sdk, "_client") else None
+                )
+                sdk.__init__(**options)
+                # Both pinned SDKs merge *_CUSTOM_HEADERS even with an
+                # explicit key. Clear that input before any request builds.
+                sdk._custom_headers = {}
+            else:
+                sdk = sdk_type(**options)
+            client = _RouteClient(
+                sdk,
                 route,
-                ChatCompletion,
-                TerminalStream,
-                owns_http=self._http_client is None,
+                response_type,
+                stream_type,
+                owns_http=custom or self._http_client is None,
                 install_boundary=install_http_boundary,
             )
-        from anthropic import Anthropic, Stream
-        from anthropic.types import Message, RawMessageStreamEvent
-
-        return _RouteClient(
-            Anthropic(**options, auth_token=None),
-            route,
-            Message,
-            Stream[RawMessageStreamEvent],
-            owns_http=self._http_client is None,
-            install_boundary=install_http_boundary,
-        )
+            http = options.get("http_client")
+            owner.publish(
+                client,
+                parts=(sdk, http, http._transport) if custom else (),
+            )
+            return client
+        except BaseException as failure:
+            owner.fail(failure)
 
     def create(self, snapshot):
-        if not snapshot.api_key or not snapshot.api_key.strip():
+        if snapshot.primary_binding is None:
+            # Compatibility for callers supplying a manually built snapshot.
+            # Freeze once at factory creation; transport construction never
+            # performs another lookup against mutable current definitions.
+            endpoint = next(
+                (row for row in self.endpoint_registry.rows()
+                 if row.endpoint_id == snapshot.endpoint_id), None,
+            )
+            if endpoint is None:
+                raise EndpointUnconfigured("endpoint_unconfigured")
+            snapshot = replace(snapshot, primary_binding=self.endpoint_registry.resolve(
+                snapshot.endpoint_id, {endpoint.api_key_env: snapshot.api_key}
+                if snapshot.api_key is not None else {},
+            ))
+        if snapshot.primary_binding.api_key != snapshot.api_key:
             raise EndpointUnconfigured("endpoint_unconfigured")
         endpoint, route = self._route(snapshot)
         if route.style == "openai":

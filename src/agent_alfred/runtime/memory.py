@@ -591,11 +591,7 @@ class RunMemory:
         if snapshot.retrieval_gate is not None:
             # Admission captures this key for the gate's endpoint; never copy the
             # primary credential across endpoints or silently change assignments.
-            captured = replace(
-                snapshot,
-                primary=assignment,
-                api_key=snapshot.retrieval_gate_api_key,
-            )
+            captured = snapshot.for_retrieval_gate()
             try:
                 client = self._ledger_factory(self._factory.create(captured), captured)
             except Exception:

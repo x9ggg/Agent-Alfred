@@ -159,7 +159,6 @@ def test_stale_inflight_does_not_pollute_new_generation_cache() -> None:
     thread.start()
     assert started.wait(2)
     pool.discard("openai")
-    scheduler.bump()
     release.set()
     thread.join(2)
     fresh = scheduler.ensure(_endpoint(), api_key="sk-new")

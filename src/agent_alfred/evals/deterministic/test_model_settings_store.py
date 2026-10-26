@@ -23,7 +23,7 @@ def test_missing_file_yields_first_snapshot_without_writing(tmp_path: Path) -> N
     store = ModelSettingsStore(path)
     snapshot = store.load()
     assert not path.exists()
-    assert snapshot.schema_version == 1
+    assert snapshot.schema_version == 2
     assert snapshot.revision == 0
     assert snapshot.status == "ok"
     pin = snapshot.pin(DEFAULT_ENDPOINT_ID, DEFAULT_MODEL_ID)
@@ -70,7 +70,7 @@ def test_first_mutate_persists_revision_one_and_reloads(tmp_path: Path) -> None:
     assert path.stat().st_mode & 0o777 == 0o600
     reloaded = ModelSettingsStore(path).load()
     assert reloaded.revision == 1
-    assert reloaded.schema_version == 1
+    assert reloaded.schema_version == 2
     pin = reloaded.pin("openai", "gpt-test")
     assert pin is not None
     assert pin.wire_style_override == "openai"
@@ -161,11 +161,9 @@ def test_newer_schema_is_settings_schema_newer_and_keeps_bytes(tmp_path: Path) -
 
     path = tmp_path / "model_settings.json"
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "revision": 4,
-        "pins": [
-            {"endpoint_id": DEFAULT_ENDPOINT_ID, "model_id": DEFAULT_MODEL_ID}
-        ],
+        "pins": [{"endpoint_id": DEFAULT_ENDPOINT_ID, "model_id": DEFAULT_MODEL_ID}],
         "assignments": {
             "primary": {
                 "endpoint_id": DEFAULT_ENDPOINT_ID,
@@ -277,8 +275,12 @@ def test_failed_fsync_does_not_publish_or_replace_target(tmp_path, monkeypatch) 
         return real_fsync(fd)
 
     monkeypatch.setattr(module.os, "fsync", fail_file_fsync)
-    with pytest.raises(OSError, match="injected fsync failure"):
+    from agent_alfred.runtime.model_settings import ModelSettingsError
+
+    with pytest.raises(ModelSettingsError) as error:
         store.mutate(0, lambda snap: snap)
+    assert error.value.code == "settings_write_failed"
+    assert error.value.save_state == "not_saved"
     assert not path.exists()
     assert store.snapshot().revision == 0
     leftovers = list(tmp_path.iterdir())
@@ -298,8 +300,11 @@ def test_failed_replace_does_not_leave_tmp_or_publish(tmp_path, monkeypatch) -> 
         raise OSError("injected replace failure")
 
     monkeypatch.setattr(module.os, "replace", fail_replace)
-    with pytest.raises(OSError, match="injected replace failure"):
+    from agent_alfred.runtime.model_settings import ModelSettingsError
+
+    with pytest.raises(ModelSettingsError) as error:
         store.mutate(0, lambda snap: snap)
+    assert error.value.save_state == "not_saved"
     assert not path.exists()
     assert store.snapshot().revision == 0
     assert list(tmp_path.iterdir()) == []

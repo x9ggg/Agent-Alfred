@@ -124,6 +124,9 @@ def test_factory_invalidation_keeps_cleanup_reachable(
             if operation == "host_close":
                 invalidate = host.close
             elif operation == "dotenv":
+                # Reread only retires endpoints whose effective configuration
+                # changed. Rotate the synthetic key to exercise that boundary.
+                env_file.write_text("UNUSED=synthetic-key-rotated\n")
                 invalidate = host.reread_dotenv
             else:
 
@@ -148,13 +151,24 @@ def test_factory_invalidation_keeps_cleanup_reachable(
         else:
             invalidate = factory.invalidate_all
         # The caller may discard the exception; the factory still owns retry.
-        with pytest.raises(cleanup_error, match="close failed"):
+        from agent_alfred.runtime.model_settings import ModelSettingsError
+
+        expected_error = (
+            ModelSettingsError if operation == "settings" and cleanup_error is OSError
+            else cleanup_error
+        )
+        with pytest.raises(expected_error):
             invalidate()
         gc.collect()
         assert len(closes) == 2
         assert refs[0]() is not None, (
             "cache eviction discarded the pending cleanup owner"
         )
+        if operation == "settings":
+            # A failed settings application is saved/not_applied (or unknown
+            # after process control). It cannot be retried by another write.
+            # Explicit reread owns cleanup retry and authoritative publication.
+            invalidate = host.reread_dotenv
         invalidate()
         gc.collect()
         assert len(closes) == 3

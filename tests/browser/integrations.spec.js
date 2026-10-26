@@ -328,8 +328,10 @@ for (const restarted of [false, true]) {
           expect(snapshot.integration_revision).toBe(prior.integration_revision);
           expect(snapshot.connections_revision).toBeGreaterThan(prior.connections_revision);
         }
-        const pause = b.getByText("配置未能一致生效，外部能力已暂停；请修复后重新读取 .env。", {exact:true});
+        const pause = b.getByText("配置未能一致生效，外部能力已暂停；请修复后重新读取 .env。", {exact:false});
         await expect(pause).toBeVisible();
+        await expect(pause).toContainText('模型端点应用状态未确认');
+        await expect(pause).not.toContainText('持久化不确定');
         const settled = late === "409"
           ? b.waitForResponse(response => response.url().endsWith("/api/connections/probe"))
           : b.waitForEvent("requestfailed", request => request.url().endsWith("/api/connections"));

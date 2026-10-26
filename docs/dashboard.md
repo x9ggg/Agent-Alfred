@@ -4,6 +4,9 @@
 MainBar 属于壳层；页面导航不会新建 EventSource。Session 和草稿存放在
 当前标签页的 sessionStorage；新建和继续会话均需显式操作。
 
+模型端点的安装／升级、环境引用、手动模型、目录、编辑与删除操作见
+[自定义模型端点使用说明](custom-model-endpoints.md)。
+
 生产资源为包内 `ops/static` 下的原生 JavaScript、HTML、CSS，无 CDN 或
 运行时前端依赖。页面 CSP 仅允许同源脚本、样式和连接；API 的既有 CSP 不变。
 
@@ -59,6 +62,6 @@ Token／费用只取持久化 Attempt 账目；缺失过程时以独立账目区
 HTTP：`GET /api/database`，`POST /api/database/queries`，`POST /api/database/queries/{id}/execute`，`POST /api/database/queries/{id}/cancel`，`GET /api/database/queries/{id}`。SQL 只走 POST，经过 CSRF。错误与状态不回显 SQL 或结果正文。
 
 
-现有模型提供有效的端点金额时呈现 exact；当前未安装价格解析器，
-没有金额及价格依据时返回 unknown。界面可呈现已解析 estimated 费用与逐维
+现有模型提供有效的端点金额时呈现 exact；没有金额及价格依据时返回 unknown。
+界面可呈现按目录价或用户覆盖价计算的 estimated 费用与逐维
 price_source/stale，但不会自行编造单价或从缺失 Token 推断零。

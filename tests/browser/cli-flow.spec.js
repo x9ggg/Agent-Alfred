@@ -79,6 +79,12 @@ test("the real CLI entry holds admission while a Web UI send preserves its draft
     const before = await (await page.request.get(`${origin}/api/runs?filter=all`)).json();
     expect(before.non_terminal.gateway).toBe("cli");
     expect(before.runs).toEqual([]);
+    const evidence = await (await page.request.get(
+      `${origin}/api/run-evidence?run_id=${before.non_terminal.run_id}`,
+    )).json();
+    expect(evidence.endpoint_bindings_status).toBe("available");
+    expect(evidence.endpoint_bindings.primary.endpoint_id).toBe("opencode-go");
+    expect(evidence.endpoint_bindings.retrieval_gate.endpoint_id).toBe("opencode-go");
     const writes = [];
     page.on("request", request => {if(request.method()==="POST" && request.url().endsWith("/api/runs")) writes.push(request.url());});
     await expect(page.getByRole("button",{name:"发送",exact:true})).toBeDisabled();

@@ -23,9 +23,11 @@ class VersionedTransportPool:
         build: Callable[[ClientSnapshot], Any],
         *,
         close: Callable[[Any], None] | None = None,
+        build_owned=None,
     ):
         self._build = build
         self._close_client = close
+        self._build_owned = build_owned
         self._retired = RollbackSlot()
         self._closed = False
         self._lock = threading.Lock()
@@ -40,6 +42,9 @@ class VersionedTransportPool:
     def client_for(self, snapshot: ClientSnapshot) -> Any:
         endpoint_id = snapshot.endpoint_id
         version = snapshot.config_version
+        binding = snapshot.primary_binding
+        if binding is not None and binding.origin == "custom":
+            version = binding.effective_generation
         key = (endpoint_id, version, snapshot.model_id, snapshot.wire_style)
         with self._lock:
             if self._closed:
@@ -54,8 +59,21 @@ class VersionedTransportPool:
                 self._observation.pop(endpoint_id, None)
                 self._catalog.pop(endpoint_id, None)
             self._retired.close()
-            client = self._build(snapshot)
-            self._clients[key] = client
+            if self._build_owned is None:
+                client = self._build(snapshot)
+                self._clients[key] = client
+            else:
+                # Retain the offered construction owner across the builder's
+                # return and the cache publication, including control signals.
+                owner = ResumableRollback()
+                self._retired.begin(owner)
+                try:
+                    client = self._build_owned(snapshot, _rollback=owner)
+                    self._clients[key] = client
+                    owner.transfer(client)
+                    self._retired.complete(owner)
+                except BaseException as exc:
+                    owner.raise_failure(exc)
             return client
 
     def cached_observation(self, endpoint_id: str) -> object | None:
@@ -74,7 +92,9 @@ class VersionedTransportPool:
 
     def catalog_epoch(self, endpoint_id: str) -> int:
         with self._lock:
-            return self._catalog_epoch.get(endpoint_id, 0)
+            # Register in-flight readers even before their first result, so
+            # discard_all/close can fence their eventual publication too.
+            return self._catalog_epoch.setdefault(endpoint_id, 0)
 
     def store_catalog(
         self, endpoint_id: str, value: object, *, epoch: int | None = None
@@ -88,6 +108,12 @@ class VersionedTransportPool:
     def store_observation(self, endpoint_id: str, value: object) -> None:
         with self._lock:
             self._observation[endpoint_id] = value
+
+    def discard_catalog(self, endpoint_id: str) -> None:
+        """Retire a directory declaration without changing connection evidence."""
+        with self._lock:
+            self._bump_catalog_epoch(endpoint_id)
+            self._catalog.pop(endpoint_id, None)
 
     def discard(self, endpoint_id: str) -> None:
         with self._lock:

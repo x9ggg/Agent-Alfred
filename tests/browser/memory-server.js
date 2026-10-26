@@ -87,8 +87,9 @@ export async function memoryServer({threshold = 10, prepare, spawnProcess = spaw
       lines?.close();
       await start();
     },
-    async restart() {
+    async restart({beforeStart} = {}) {
       await stop();
+      if (beforeStart) await beforeStart();
       await start();
     },
   };

@@ -9,6 +9,7 @@ from pathlib import Path
 from agent_alfred import schema
 from agent_alfred.clock import FakeClock, format_instant
 from agent_alfred.endpoints import AuthProbe, ModelEndpoint
+from agent_alfred.evals.deterministic._offline_catalogs import use_offline_catalogs
 from agent_alfred.events import CapturingSink, FanOutSink
 from agent_alfred.gateway.web.api import DashboardApi
 from agent_alfred.model import ScriptedModel, ScriptedModelFactory
@@ -95,6 +96,7 @@ def _host(tmp_path: Path, *, endpoint=None, environ=None, transport=None):
     host._auth_probe_transport = transport or ScriptedAuthTransport(
         [{"status": 204}]
     )
+    use_offline_catalogs(host)
     return host, store, pool, host._auth_probe_transport
 
 

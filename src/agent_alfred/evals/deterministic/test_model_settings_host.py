@@ -10,6 +10,7 @@ import pytest
 
 from agent_alfred import schema
 from agent_alfred.clock import FakeClock
+from agent_alfred.evals.deterministic._offline_catalogs import use_offline_catalogs
 from agent_alfred.events import CapturingSink, FanOutSink
 from agent_alfred.model import ScriptedModel, ScriptedModelFactory
 from agent_alfred.runtime.config import StoreBackedSnapshotProvider
@@ -73,6 +74,10 @@ def _host_with_store(
         model_settings=store,
         secrets=(SECRET,),
     )
+    # A model MockTransport does not replace the independent catalog path.
+    # Keep this shared Host fixture offline in both paths by default; catalog
+    # tests explicitly replace either seam with their own controlled response.
+    use_offline_catalogs(host)
     return host, store, provider
 
 

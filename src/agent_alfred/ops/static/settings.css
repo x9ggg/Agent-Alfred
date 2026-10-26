@@ -44,3 +44,15 @@
 .settings-page pre {white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;font-size:var(--font-size-meta)}
 .settings-page .connection-row details {border-top:var(--settings-rule) solid var(--panel-divider);margin-top:var(--settings-half-gap)}
 .settings-page .settings-mcp-configuration {display:grid;gap:var(--gap-small);font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--muted)}
+.settings-page .settings-endpoint-form {display:grid;gap:var(--gap-small);min-width:0}
+.settings-page .settings-endpoint-fields {display:grid;gap:var(--gap-small);grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--settings-item-min)),1fr));min-width:0}
+.settings-page .setting-endpoint-field {display:grid;gap:var(--settings-half-gap);min-width:0;font:500 var(--font-size-row)/1.45 var(--font-mono);color:var(--secondary)}
+.settings-page .setting-endpoint-field[hidden] {display:none}
+.settings-page .setting-endpoint-field input,.settings-page .setting-endpoint-field select {width:100%;min-width:0}
+.settings-page :is(.endpoint-create,.endpoint-edit) [role=status] {font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--attention)}
+.settings-page .endpoint-delete[hidden] {display:none}
+.settings-page .endpoint-delete .sy-panel-body {display:grid;gap:var(--gap-small);min-width:0}
+.settings-page .endpoint-delete [role=status] {font:400 var(--font-size-meta)/1.5 var(--font-mono);color:var(--attention)}
+.settings-page .endpoint-delete-ack {display:flex;align-items:start;gap:var(--settings-half-gap);font:500 var(--font-size-row)/1.5 var(--font-mono)}
+.settings-page .endpoint-delete-ack input {flex:0 0 auto;accent-color:var(--accent)}
+.settings-page .settings-endpoint-actions {display:flex;gap:var(--settings-half-gap);flex-wrap:wrap;min-width:0}

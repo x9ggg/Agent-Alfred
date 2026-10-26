@@ -106,6 +106,8 @@ class ModelEndpoint:
     catalog_url: str | None = None
     auth_probe: AuthProbe | None = None
     auth_evidence: str | None = None
+    origin: str = "builtin"
+    catalog_kind: str | None = None
 
     def auth_scheme(self, style: str) -> str:
         # Authentication belongs to the route, not the endpoint name.
@@ -169,6 +171,7 @@ def resolve_model(
     wire_style_override: str | None = None,
     endpoints: tuple[ModelEndpoint, ...] | None = None,
     overrides: SupportOverrides | None = None,
+    effective_generation: str | None = None,
 ) -> EffectiveSupport:
     rows = list_endpoints() if endpoints is None else endpoints
     endpoint = next((e for e in rows if e.endpoint_id == endpoint_id), None)
@@ -191,7 +194,11 @@ def resolve_model(
             "unsupported_wire_style: responses",
         )
     evidence = (
-        overrides.get(endpoint_id, model_id, style) if overrides and style else None
+        overrides.get(
+            endpoint_id, model_id, style,
+            effective_generation=effective_generation if endpoint is not None
+            and endpoint.origin == "custom" else None,
+        ) if overrides and style else None
     )
     if evidence is not None:
         return EffectiveSupport(

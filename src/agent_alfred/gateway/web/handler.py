@@ -63,6 +63,7 @@ RUNS_PATH = "/api/runs"
 MAINBAR_PATH = "/api/mainbar"
 REPLY_PATH = "/api/reply"
 CONNECTIONS_PATH = "/api/connections"
+ENDPOINTS_PATH = "/api/connections/endpoints"
 MODELS_PATH = "/api/models"
 SETTINGS_PATH = "/api/settings"
 REREAD_ENV_PATH = "/api/connections/reread"
@@ -485,6 +486,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             status, payload = api.connections()
             self._send(status, payload)
             return
+        if path == ENDPOINTS_PATH:
+            status, payload = api.endpoint_receipt(params)
+            self._send(status, payload)
+            return
         if path == "/api/behaviour/routing-statistics":
             import select
 
@@ -580,7 +585,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             outcome = context.api.submit(body)
             self._send(outcome.status, outcome.payload())
             return
-        if path in (SETTINGS_PATH, "/api/behaviour"):
+        if path in (SETTINGS_PATH, ENDPOINTS_PATH, "/api/behaviour"):
             assert authorization.body_length is not None
             body, error = self._read_body(authorization.body_length)
             if error is not None:
@@ -590,6 +595,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             status, payload = (
                 context.api.mutate_behaviour(body)
                 if path == "/api/behaviour"
+                else context.api.mutate_endpoints(body) if path == ENDPOINTS_PATH
                 else context.api.mutate_settings(body)
             )
             self._send(status, payload)

@@ -90,7 +90,7 @@ def test_dashboard_success_and_rollback_balance_managed_lease_fds(
     )
     from agent_alfred.wiring import build_dashboard
 
-    socket.getfqdn()
+    socket.getfqdn("127.0.0.1")
     baseline = _open_fd_count()
     dashboard = build_dashboard(
         state_dir=tmp_path / "ok",

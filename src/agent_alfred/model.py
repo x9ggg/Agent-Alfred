@@ -7,9 +7,12 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Literal, Protocol, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
 
 from agent_alfred.messages import Block, Message, TextBlock
+
+if TYPE_CHECKING:
+    from agent_alfred.endpoint_resolution import EndpointBinding
 
 StopReason = Literal[
     "end_turn",
@@ -245,12 +248,26 @@ class ClientSnapshot:
     config_version: str
     primary: ModelAssignment
     retrieval_gate: ModelAssignment | None
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     stream: bool
     stream_fallback: bool
     overall_deadline_s: float | None
     per_attempt_timeout_s: float
     retrieval_gate_api_key: str | None = field(default=None, repr=False)
+    primary_binding: EndpointBinding | None = None
+    retrieval_gate_binding: EndpointBinding | None = None
+    admission_generation: int | None = field(default=None, repr=False)
+
+    def for_retrieval_gate(self) -> ClientSnapshot:
+        """Select the already captured auxiliary binding, or follow primary."""
+        if self.retrieval_gate is None:
+            return self
+        return replace(
+            self,
+            primary=self.retrieval_gate,
+            api_key=self.retrieval_gate_api_key,
+            primary_binding=self.retrieval_gate_binding,
+        )
 
     @property
     def endpoint_id(self) -> str:

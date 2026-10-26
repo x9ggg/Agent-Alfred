@@ -431,7 +431,54 @@ class DashboardApi:
         return 200, result
 
     def connections(self) -> tuple[int, Any]:
-        return 200, self._facade.connections()
+        try:
+            return 200, self._facade.connections()
+        except Exception:
+            return 503, {"code": "connections_unavailable"}
+
+    def endpoint_receipt(self, params) -> tuple[int, Any]:
+        from agent_alfred.runtime.model_settings import ModelSettingsError
+
+        if set(params) not in ({"request_id"}, {"endpoint_id"}):
+            return 400, {"code": "invalid_endpoint_definition", "cause": "request_id"}
+        try:
+            if "endpoint_id" in params:
+                return 200, self._facade.endpoint_identity(params["endpoint_id"])
+            return 200, self._facade.endpoint_creation_receipt(params["request_id"])
+        except ModelSettingsError as exc:
+            return self._endpoint_failure(exc)
+
+    def mutate_endpoints(self, body) -> tuple[int, Any]:
+        from agent_alfred.runtime.model_settings import ModelSettingsError
+
+        try:
+            payload, reason = self._gate.execute(
+                lambda: self._facade.apply_endpoint_settings(body)
+            )
+            if reason is not None:
+                return self._mutation_refusal(reason)
+            return 200, payload
+        except ModelSettingsError as exc:
+            return self._endpoint_failure(exc)
+
+    def _endpoint_failure(self, exc):
+        status = (
+            409 if exc.code in {"settings_conflict", "create_request_conflict",
+                               "endpoint_readonly", "endpoint_in_use", "pin_assigned"}
+            else 404 if exc.code == "unknown_endpoint"
+            else 410 if exc.code == "endpoint_deleted"
+            else 503 if exc.code in {
+                "settings_write_failed", "configuration_not_applied",
+                "settings_write_uncertain", "create_receipt_unavailable",
+                "endpoint_identity_unavailable",
+                "connections_unavailable",
+            } else 400
+        )
+        return status, {
+            "code": exc.code, "cause": exc.cause,
+            "save_state": exc.save_state, "application_state": exc.application_state,
+            **(self._facade.settings_error_details(exc.details) if exc.details else {}),
+        }
 
     def mcp_control(self, body):
         result = self._facade.mcp_control(body)
@@ -508,11 +555,15 @@ class DashboardApi:
                 return self._mutation_refusal(reason)
             return 200, payload
         except ModelSettingsError as exc:
-            status = 409 if exc.code in {"settings_conflict", "pin_assigned"} else 400
-            body_out: dict[str, Any] = {"code": exc.code}
-            if exc.cause is not None:
-                body_out["cause"] = exc.cause
-            return status, body_out
+            status, payload = self._endpoint_failure(exc)
+            if exc.code not in {
+                "settings_write_failed", "configuration_not_applied",
+                "settings_write_uncertain",
+            }:
+                payload = {"code": exc.code}
+                if exc.cause is not None:
+                    payload["cause"] = exc.cause
+            return status, payload
 
     @staticmethod
     def _mutation_refusal(reason):
@@ -520,6 +571,7 @@ class DashboardApi:
         return status, {"code": reason}
 
     def reread_env(self) -> tuple[int, Any]:
+        from agent_alfred.runtime.model_settings import ModelSettingsError
         def read():
             self._facade.reread_dotenv()
             return self._facade.connections()
@@ -529,6 +581,8 @@ class DashboardApi:
             if reason is not None:
                 return self._mutation_refusal(reason)
             return 200, payload
+        except ModelSettingsError as exc:
+            return self._endpoint_failure(exc)
         except RuntimeError as exc:
             code = str(exc)
             return 400, {

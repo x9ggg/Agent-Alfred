@@ -57,6 +57,9 @@ def project_models_page(
     catalogs: Mapping[str, CatalogState],
     observations: Mapping[str, Mapping[str, Any]] | None = None,
     keys: Mapping[str, str | None] | None = None,
+    endpoint_configurations: Mapping[str, Mapping] | None = None,
+    support_overrides=None,
+    endpoint_generations: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     candidates = merge_candidates(
         endpoints=endpoints, pins=snapshot.pins, catalogs=catalogs
@@ -76,6 +79,7 @@ def project_models_page(
         ),
     }
     groups: dict[str, dict[str, Any]] = {}
+    active_endpoints = {endpoint.endpoint_id for endpoint in endpoints}
     for endpoint in endpoints:
         catalog = catalogs.get(endpoint.endpoint_id)
         recorded = (observations or {}).get(endpoint.endpoint_id)
@@ -102,18 +106,44 @@ def project_models_page(
             },
             "models": [],
         }
+        configuration = (endpoint_configurations or {}).get(endpoint.endpoint_id, {})
+        groups[endpoint.endpoint_id].update(
+            {
+                "origin": endpoint.origin,
+                "configured": configuration.get("configured"),
+                "configuration_issue": configuration.get("configuration_issue"),
+                "definition": configuration.get("definition"),
+                "display_name": (configuration.get("definition") or {}).get(
+                    "display_name", endpoint.endpoint_id
+                ),
+                "application_state": configuration.get("application_state", "applied"),
+                "catalog_enabled": endpoint.catalog_kind != "disabled",
+            }
+        )
+        if configuration:
+            groups[endpoint.endpoint_id]["base_url"] = configuration.get("base_url")
     for row in candidates:
         pin = snapshot.pin(row["endpoint_id"], row["model_id"])
         support = resolve_model(
             row["endpoint_id"],
             row["model_id"],
             wire_style_override=None if pin is None else pin.wire_style_override,
+            endpoints=tuple(endpoints),
+            overrides=support_overrides,
+            effective_generation=(endpoint_generations or {}).get(row["endpoint_id"]),
         )
         can_assign = is_assignable(pin, support)
+        active = row["endpoint_id"] in active_endpoints
+        if not active:
+            can_assign = False
         disable = None
         disable_dimension = None
         if pin is not None and not can_assign:
-            disable = support.reason or "model_unsupported"
+            disable = (
+                "unknown_endpoint"
+                if not active
+                else support.reason or "model_unsupported"
+            )
             disable_dimension = "support"
         model = {
             "endpoint_id": row["endpoint_id"],
@@ -175,11 +205,19 @@ def project_models_page(
             ),
         }
         raw_key = None if keys is None else keys.get(row["endpoint_id"])
-        model["probe_enabled"] = bool(model["probe"] and (raw_key or "").strip())
+        configuration = (endpoint_configurations or {}).get(row["endpoint_id"], {})
+        configured = configuration.get("configured", bool((raw_key or "").strip()))
+        model["probe_enabled"] = bool(
+            model["probe"] and configured and can_assign
+            and configuration.get("application_state", "applied") == "applied"
+        )
         group = groups.get(row["endpoint_id"])
         if group is None:
             group = {
                 "endpoint_id": row["endpoint_id"],
+                "origin": "unknown",
+                "configured": False,
+                "configuration_issue": "unknown_endpoint",
                 "base_url": "",
                 "observation": {
                     "state": "configured_untested",

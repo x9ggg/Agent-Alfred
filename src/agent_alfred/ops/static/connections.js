@@ -1,6 +1,9 @@
 import {node} from "./dom.js";
 import {dashboard} from "./app.js";
 import {settingsFocus} from "./settings-focus.js";
+import {endpointCreation} from "./endpoint-create.js";
+import {endpointEditing} from "./endpoint-edit.js";
+import {endpointDeletion} from "./endpoint-delete.js";
 /** @typedef {Record<string, any>} Wire */
 const STATE_LABEL = /** @type {Record<string,string>} */ ({
   unconfigured: "未配置",
@@ -44,7 +47,23 @@ export function connectionsPage(root, csrf) {
   list.setAttribute("aria-label", "端点连接");
   const reread = node("button", "重新读取 .env");reread.dataset.focusKey="reread";
   reread.addEventListener("click", () => void postReread());
-  toolbar.append(reread);root.append(toolbar, list);
+  toolbar.append(reread);root.append(toolbar);
+  const creator=endpointCreation(root,{
+    csrf,readConnections:refresh,
+    onConnections:body=>{if(render(body))++readSequence;},
+    onChanged:()=>{channel.postMessage('changed');void refresh();},
+  });
+  const editor=endpointEditing(root,{
+    csrf,readConnections:refresh,
+    onConnections:body=>{if(render(body))++readSequence;},
+    onChanged:()=>{channel.postMessage('changed');void refresh();},
+  });
+  const deleter=endpointDeletion(root,{
+    csrf,readConnections:refresh,
+    onConnections:body=>{if(render(body))++readSequence;},
+    onChanged:()=>{channel.postMessage('changed');void refresh();},
+  });
+  root.append(list);
 
   async function postReread() {
     const token = csrf();
@@ -134,6 +153,9 @@ export function connectionsPage(root, csrf) {
       ++sequence; ++noticeSequence;
       notice.textContent = "";
       configurationNotice.textContent = "";
+      creator.sync(null,connected,value);
+      editor.sync(null,connected,value);
+      deleter.sync(null,connected,value);
     }
 
     return true;
@@ -145,10 +167,16 @@ export function connectionsPage(root, csrf) {
     const incoming = body.connections_revision ?? body.integration_revision ?? 0;
     if (incoming < revision) return false;
     revision = incoming; current=body;
+    creator.sync(body,connected,instance);
+    editor.sync(body,connected,instance);
+    deleter.sync(body,connected,instance);
     reread.disabled=!connected || pendingReread;
     // This current configuration fact is independent of operation receipts.
-    configurationNotice.textContent = body.integration_application === "not_applied"
-      ? "配置未能一致生效，外部能力已暂停；请修复后重新读取 .env。" : "";
+    configurationNotice.textContent = [
+      body.integration_application === "not_applied"?"配置未能一致生效，外部能力已暂停；请修复后重新读取 .env。":"",
+      body.settings_status === 'settings_write_uncertain'?'模型设置持久化不确定；新写入与模型准入暂停，请重启后核对。':body.endpoint_application_state === 'unknown'?'模型端点应用状态未确认；模型准入暂停，请修复后重新读取 .env 或重启。':body.endpoint_application_state === 'not_applied'?'部分模型端点已保存未应用；请核对各端点说明。':'',
+      body.settings_status && body.settings_status!=='ok'?`模型设置状态：${body.settings_status}`:'',
+    ].filter(Boolean).join(' ');
     const focusRequest=focus.capture();
     list.replaceChildren();
     /** @param {string} label @param {string} description */
@@ -173,18 +201,33 @@ export function connectionsPage(root, csrf) {
       observation.dataset.dimension="connection";
       observation.className="settings-row-status";
       if(endpoint.observation.checked_at) observation.append(document.createTextNode(` ${endpoint.observation.checked_at} ${endpoint.observation.checked_via || ""}`));
-      const catalog=node("p",`目录：${CATALOG_LABEL[endpoint.catalog.health] || endpoint.catalog.health}；上次成功 ${endpoint.catalog.last_success_at || "尚无"} ${endpoint.catalog.last_error || ""} ${endpoint.catalog.retry_at ? "重试 "+endpoint.catalog.retry_at : ""}`);catalog.dataset.dimension="catalog";
-      const key=endpoint.key.configured ? endpoint.key.masked ? "密钥：已掩码" : `密钥：末四位 ${endpoint.key.last4}` : "密钥：未配置";
-      const heading=node("div");heading.className="settings-row-heading";heading.append(node("h3",endpoint.endpoint_id),observation);
-      card.append(heading,catalog,node("p",key),node("p",endpoint.auth_probe.available?"凭据探针可用":"无免费认证探针"));
+      const catalog=node("p",endpoint.catalog.enabled===false?'目录：未启用':`目录：${CATALOG_LABEL[endpoint.catalog.health] || endpoint.catalog.health}；上次成功 ${endpoint.catalog.last_success_at || "尚无"} ${endpoint.catalog.last_error || ""} ${endpoint.catalog.retry_at ? "重试 "+endpoint.catalog.retry_at : ""}`);catalog.dataset.dimension="catalog";
+      const key=endpoint.definition?.authentication?.mode==='none'?'无需密钥':endpoint.key.configured ? endpoint.key.masked ? "密钥：已掩码" : `密钥：末四位 ${endpoint.key.last4}` : "密钥：未配置";
+      const heading=node("div");heading.className="settings-row-heading";heading.append(node("h3",endpoint.definition?.display_name || endpoint.endpoint_id),observation);
+      card.append(heading,node('p',endpoint.origin==='custom'?'自定义端点':'内置端点 · 只读'),catalog,node("p",key),node("p",endpoint.auth_probe.available?"凭据探针可用":"无免费认证探针"));
+      if(endpoint.configuration_issue)card.append(node('p',`配置原因：${endpoint.configuration_issue}`));
+      if(endpoint.application_state && endpoint.application_state!=='applied')card.append(node('p',`已保存，应用状态：${endpoint.application_state}`));
+      if(endpoint.origin==='custom'){
+        const edit=node('button','编辑端点');edit.dataset.focusKey='endpoint-edit:'+endpoint.endpoint_id;edit.disabled=!connected || body.settings_status!=='ok';
+        edit.onclick=()=>editor.open(endpoint,body);card.append(edit);
+      }
       if(endpoint.auth_probe.available && endpoint.key.configured) {
         const button=node("button","验证凭据");button.dataset.probeEndpoint=endpoint.endpoint_id;button.dataset.focusKey="probe:"+endpoint.endpoint_id;button.disabled=!connected || pending.has(endpoint.endpoint_id);
         button.className="sy-button-accent";
         button.onclick=()=>void verifyCredentials(endpoint.endpoint_id,button);card.append(button);
       }
       if(pending.has(endpoint.endpoint_id))card.append(node("p","凭据测试正在提交，结果仍待核对。"));
+      if(endpoint.origin==='custom') {
+        const button=node('button','删除端点');button.dataset.deleteEndpoint=endpoint.endpoint_id;button.dataset.focusKey='delete:'+endpoint.endpoint_id;button.disabled=!connected || body.settings_status!=='ok';
+        button.onclick=()=>deleter.open(endpoint);card.append(button);
+        if(endpoint.deletion_blockers?.length) {
+          card.append(node('p',`删除阻挡：${endpoint.deletion_blockers.length} 条钉选模型引用。`));
+          const fix=node('a','到 Models 修复引用');fix.href='/models';card.append(fix);
+        }
+      }
       const more=details("endpoint:"+endpoint.endpoint_id,"端点详情");
-      more.append(node("p",`base_url：${endpoint.base_url || "未提供"}`),node("p",`catalog_url：${endpoint.catalog_url || "未单独配置；沿 base_url 目录路径回落，不等于无目录能力"}`),node("p",`api_key_env：${endpoint.api_key_env || "未提供"}`),node("p",key),node("p",`观测时间：${endpoint.observation.checked_at || "尚无"}；方式：${endpoint.observation.checked_via || "尚无"}`));
+      more.append(node('p',`endpoint_id：${endpoint.endpoint_id}；定义版本：${endpoint.endpoint_revision ?? 0}`),node("p",`base_url：${endpoint.base_url || "未配置或无有效安全地址"}`),node("p",`catalog_url：${endpoint.catalog.enabled===false?'目录未启用':endpoint.catalog_url || "未单独配置；沿 base_url 目录路径回落，不等于无目录能力"}`),node("p",`api_key_env：${endpoint.api_key_env || "无需密钥或未提供"}`),node("p",key),node("p",`观测时间：${endpoint.observation.checked_at || "尚无"}；方式：${endpoint.observation.checked_via || "尚无"}`));
+      if(endpoint.definition?.base_url_source?.mode==='environment')more.append(node('p',`地址来源：环境变量 ${endpoint.definition.base_url_source.variable}`));
       card.append(more);endpointGroup.grid.append(card);
     }
     if(!(body.endpoints || []).length)endpointGroup.grid.append(node("p","当前没有可展示的模型端点。"));
@@ -284,7 +327,7 @@ export function connectionsPage(root, csrf) {
   }
 
   async function refresh() {
-    if (!alive || !list.isConnected) {channel.close(); return;}
+    if (!alive || !list.isConnected) {channel.close(); return null;}
     // Reads are not new user operations and cannot invalidate their receipts.
     const attempt = sequence;
     const read = ++readSequence;
@@ -293,10 +336,11 @@ export function connectionsPage(root, csrf) {
       const response = await fetch("/api/connections",{signal:reads.signal});
       const body = await response.json();
       if (!response.ok) throw new Error("read_unavailable");
-      if (attempt === sequence && read === readSequence) render(body);
+      if (attempt === sequence && read === readSequence && render(body))return body;
     } catch {
       if (attempt === sequence && read === readSequence && noticeAtStart === noticeSequence && list.isConnected) notice.textContent = "连接状态读取失败，请重试。";
     }
+    return null;
   }
   void refresh();
   /** @param {string} value */
@@ -315,11 +359,20 @@ export function connectionsPage(root, csrf) {
       pending.clear();pendingMCP=false;pendingReread=false;
       notice.textContent=hadPending?"连接中断，原操作结果未确认；请核对，不会自动重送。":"连接中断；当前连接状态仅为旧观察，维护操作暂停。";
     }
+    creator.sync(current,connected,instance);
+    editor.sync(current,connected,instance);
+    deleter.sync(current,connected,instance);
     if(changed && current)render(current);
     if(changed && connected)void refresh();
   });
-  return {refresh, sync, close() {
-    alive=false;generation++;reads.abort();stop();focus.close();
+  return {refresh, sync, getLeaveState:()=>{
+    const states=[creator.leaveState(),editor.leaveState(),deleter.leaveState()];
+    return {
+      dirty:states.some(state=>state.dirty),pending:states.some(state=>state.pending),
+      summary:states.find(state=>state.dirty || state.pending)?.summary || states[0].summary,
+    };
+  },close() {
+    alive=false;generation++;reads.abort();stop();focus.close();creator.close();editor.close();deleter.close();
     ++sequence; channel.close();
     window.removeEventListener("focus", focused);
   }};
