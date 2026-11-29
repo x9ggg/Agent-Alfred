@@ -244,6 +244,10 @@ export function aggregationForm(root, csrf, runtime, sync) {
   }
   async function update() {
     if (!valid()) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
     const state = runtime();
     const instanceChanged = state.instance !== observedInstance;
     if (state.instance !== observedInstance || !state.connected) {
@@ -252,7 +256,9 @@ export function aggregationForm(root, csrf, runtime, sync) {
       if (run && !uncertain && !pending) {status.textContent = '连接或服务实例已变化，请重新核对本次运行。';retry.hidden = false;}
     } else if (awaiting) await observe();
     updateControls();
-    if (valid()) timer = setTimeout(() => void update(),700);
+    if (valid() && awaiting && timer === null) {
+      timer = setTimeout(() => { timer = null; void update(); }, 700);
+    }
   }
   send.addEventListener('click',async () => {
     if (pending || uncertain || awaiting || send.disabled) return;
@@ -279,13 +285,22 @@ export function aggregationForm(root, csrf, runtime, sync) {
         uncertain = true; status.textContent = '准入未确认；请查看已有运行，确认后刷新页面。不会自动重投。';
         const link = node('a','查看已有运行');link.href = '/runs';links.append(link);
       }
-    } finally {pending = false;updateControls();}
+    } finally {
+      pending = false;
+      updateControls();
+      if (valid() && awaiting && timer === null) {
+        timer = setTimeout(() => { timer = null; void update(); }, 700);
+      }
+    }
   });
   refresh.addEventListener('click',() => void sessions());
   retry.addEventListener('click',() => void observe());
-  void sessions();void update();
+  const unsubscribe = dashboard.subscribeState(() => {
+    if (valid()) void update();
+  });
+  void sessions();
   return Object.assign(section,{
     getLeaveState:() => ({dirty:dirty(),summary:'手动聚合表单有未提交输入。',pending:pending || awaiting || uncertain}),
-    close() {closed = true;generation++;sessionRequest++;sessionController?.abort();cancelObservation();if (timer) clearTimeout(timer);clearFacts?.();},
+    close() {closed = true;generation++;sessionRequest++;unsubscribe();sessionController?.abort();cancelObservation();if (timer !== null) {clearTimeout(timer);timer = null;}clearFacts?.();},
   });
 }

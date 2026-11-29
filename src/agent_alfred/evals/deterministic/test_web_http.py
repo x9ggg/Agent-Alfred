@@ -597,7 +597,7 @@ def test_pagination_routes_share_the_ascii_decimal_boundary_on_the_wire(
     assert server.facade.read_limits == [(route, expected)]
 
 
-def test_unknown_purpose_is_server_escaped_on_the_real_http_wire(
+def test_unknown_purpose_is_raw_json_with_nosniff_on_the_real_http_wire(
     server, monkeypatch
 ) -> None:
     from agent_alfred.runtime.runs import RunPage, RunSummary
@@ -630,9 +630,12 @@ def test_unknown_purpose_is_server_escaped_on_the_real_http_wire(
 
     head, body = _request(server.port, _get(server.port, "/api/runs?filter=system"))
     [run] = json.loads(body)["runs"]
+    headers = _headers_of(head)
 
     assert head.startswith(b"HTTP/1.1 200")
-    assert run["purpose"] == "future-&lt;&gt;&amp;&quot;&#x27;"
+    assert headers["content-type"] == "application/json; charset=utf-8"
+    assert headers["x-content-type-options"] == "nosniff"
+    assert run["purpose"] == unsafe
     assert run["purpose_known"] is False
 
 
@@ -2350,3 +2353,115 @@ def test_a_session_run_list_without_a_session_id_is_a_bad_request(server) -> Non
     assert head.startswith(b"HTTP/1.1 400")
     assert b"missing_session_id" in body
     assert server.facade.session_run_sessions == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BrokenPipeError("peer disconnected mid-body"), RuntimeError("write failure")],
+)
+def test_mid_write_disconnect_never_sends_second_500_response(
+    error: Exception,
+) -> None:
+    from types import SimpleNamespace
+
+    from agent_alfred.gateway.web.guard import AuthorizedRequest
+
+    statuses: list[int] = []
+
+    class BrokenAfterHeadersWFile:
+        def write(self, data: bytes) -> int:
+            del data
+            raise error
+
+    handler = object.__new__(DashboardHandler)
+    handler.server = SimpleNamespace(
+        context=SimpleNamespace(
+            api=None,
+            instance_id=INSTANCE,
+            guard=SimpleNamespace(csrf_token="tok"),
+        )
+    )
+    handler.path = "/api/entry"
+    handler.command = "GET"
+    handler.headers = {}
+    handler.wfile = BrokenAfterHeadersWFile()
+    handler.close_connection = False
+    handler._response_started = False
+    handler._request_body_pending = False
+
+    def record_response(code: int, message: str | None = None) -> None:
+        del message
+        handler._response_started = True
+        statuses.append(code)
+
+    handler.send_response = record_response  # type: ignore[method-assign]
+    handler.send_header = lambda _k, _v: None  # type: ignore[method-assign]
+    handler.end_headers = lambda: None  # type: ignore[method-assign]
+
+    handler._handle_admitted(
+        "GET", AuthorizedRequest(body_length=None, body_declared=False)
+    )
+
+    assert statuses == [200]
+    assert handler.close_connection is True
+
+
+def test_post_body_read_timeout_bounds_slow_client(server, monkeypatch) -> None:
+    monkeypatch.setattr(DashboardHandler, "timeout", 0.2)
+    sock = _connect(server.port)
+    try:
+        raw = (
+            "POST /api/sessions HTTP/1.1\r\n"
+            f"Host: localhost:{server.port}\r\n"
+            "Content-Type: application/json\r\n"
+            f"{CSRF_HEADER}: {server.guard.csrf_token}\r\n"
+            "Content-Length: 10\r\n\r\n"
+            "{"
+        ).encode()
+        sock.sendall(raw)
+        response = _read_until(sock, lambda buf: b"\r\n\r\n" in buf, timeout=2.0)
+        head, rest = _split_head(response)
+        body = _read_body(sock, head, rest)
+    finally:
+        sock.close()
+    assert head.startswith(b"HTTP/1.1 408"), head
+    assert json.loads(body) == {"code": "request_timeout"}
+    assert _headers_of(head)["connection"] == "close"
+
+
+def test_sse_stream_clears_socket_timeout_before_writer_loop(server) -> None:
+    assert DashboardHandler.timeout == 15.0
+    sock = _connect(server.port)
+    try:
+        sock.sendall(_get(server.port, "/api/events"))
+        _read_until(sock, lambda data: b"event: state_patch" in data)
+        assert len(server.broker.connections) == 1
+        handle = server.broker.connections[0]
+        assert handle.connection._sock.gettimeout() is None  # noqa: SLF001
+    finally:
+        sock.close()
+
+
+def test_server_connection_cap_closes_excess_connections_cleanly(server) -> None:
+    http_server = server.service.server
+    assert http_server.max_connections == lifecycle_module.MAX_CONCURRENT_CONNECTIONS
+    slots = http_server._connection_slots  # noqa: SLF001
+    held = 0
+    while slots.acquire(blocking=False):
+        held += 1
+    try:
+        sock = _connect(server.port)
+        try:
+            try:
+                sock.sendall(_get(server.port, "/api/entry"))
+                assert sock.recv(1024) == b""
+            except ConnectionError:
+                pass
+        finally:
+            sock.close()
+    finally:
+        for _ in range(held):
+            slots.release()
+    # Once slots are free again, normal traffic succeeds immediately.
+    head, _body = _request(server.port, _get(server.port, "/api/entry"))
+    assert head.startswith(b"HTTP/1.1 200")

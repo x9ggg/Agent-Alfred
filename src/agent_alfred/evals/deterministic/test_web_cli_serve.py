@@ -1169,3 +1169,99 @@ def test_cli_session_maps_store_failure_before_or_after_preflight(
             inner.rollback()
         host.close()
         inner.close()
+
+
+@pytest.mark.parametrize("bad_port", ["0", "-1", "65536", "99999"])
+def test_cli_rejects_out_of_range_port_via_parser_error(
+    bad_port: str, capsys
+) -> None:
+    from agent_alfred.gateway import cli as cli_module
+
+    with pytest.raises(SystemExit) as caught:
+        cli_module.main(["--serve", "--port", bad_port])
+    assert caught.value.code == 2
+    assert "--port must be between 1 and 65535" in capsys.readouterr().err
+
+
+def test_serve_dashboard_restores_previous_sigterm_handler(tmp_path) -> None:
+    import signal
+
+    from agent_alfred.gateway import cli as cli_module
+
+    previous = signal.getsignal(signal.SIGTERM)
+    stop = threading.Event()
+    stop.set()
+    assert (
+        cli_module.serve_dashboard(
+            state_dir=tmp_path,
+            settings=Settings(),
+            out=io.StringIO(),
+            stop=stop,
+            build=lambda **kwargs: _ServeWaitRuntime(),
+        )
+        == 0
+    )
+    assert signal.getsignal(signal.SIGTERM) == previous
+
+
+def test_serve_dashboard_handles_sigterm_gracefully_in_subprocess(tmp_path) -> None:
+    import sys
+
+    port = free_loopback_port()
+    state_dir = tmp_path / "sigterm-state"
+    script = """
+import sys
+from pathlib import Path
+from agent_alfred.database import open_database
+from agent_alfred.gateway.cli import serve_dashboard
+from agent_alfred.model import ScriptedModel, ScriptedModelFactory
+from agent_alfred.settings import Settings
+from agent_alfred.wiring import build_dashboard
+
+state_dir = Path(sys.argv[1])
+port = int(sys.argv[2])
+code = serve_dashboard(
+    state_dir=state_dir,
+    settings=Settings(),
+    port=port,
+    factory=ScriptedModelFactory(ScriptedModel([])),
+    build=lambda **kwargs: build_dashboard(**kwargs, open_database=open_database),
+)
+raise SystemExit(code)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(state_dir), str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ.copy(),
+    )
+    try:
+        assert process.stdout is not None
+        line = process.stdout.readline()
+        assert f"dashboard on 127.0.0.1:{port}" in line, (
+            f"unexpected stdout={line!r}, "
+            f"stderr={process.stderr.read() if process.stderr else ''!r}"
+        )
+        assert read_entry_descriptor(state_dir) is not None
+        process.terminate()
+        exit_code = process.wait(timeout=10)
+        stderr = process.stderr.read() if process.stderr else ""
+        assert exit_code == 0, f"exit={exit_code}, stderr={stderr!r}"
+        assert read_entry_descriptor(state_dir) is None
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", port))
+        finally:
+            probe.close()
+        fresh = managed_process_lock(state_dir)
+        fresh.acquire()
+        fresh.release()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()

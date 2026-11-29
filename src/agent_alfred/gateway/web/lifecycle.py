@@ -847,6 +847,9 @@ def _initialize_bound_server(
     factory(address, handler, owner)
 
 
+MAX_CONCURRENT_CONNECTIONS = 128
+
+
 def _default_server_factory(
     address: tuple[str, int], handler: Any, owner: OwnedResource[Any]
 ) -> None:
@@ -859,6 +862,10 @@ def _default_server_factory(
         # reset that burst before any handler runs; use the platform's
         # listening backlog without changing request admission or ownership.
         request_queue_size = socket.SOMAXCONN
+        # Bound concurrent handler threads/sockets so a local connection flood
+        # cannot exhaust file descriptors or threads while staying generous for
+        # multiple tabs plus asset reload bursts.
+        max_connections = MAX_CONCURRENT_CONNECTIONS
         # One thread per connection, and every one of them a daemon. SSE
         # holds a handler open for as long as the stream lives, so a
         # single-threaded server would serve exactly one browser tab and a
@@ -875,6 +882,48 @@ def _default_server_factory(
         # restart, while a socket another process is LISTENing on still
         # fails with EADDRINUSE -- which is exactly the failure that has to
         # reach the caller unchanged.
+
+        def __init__(
+            self,
+            server_address: tuple[str, int],
+            request_handler_class: Any,
+            bind_and_activate: bool = True,
+        ) -> None:
+            self._connection_slots = threading.BoundedSemaphore(
+                self.max_connections
+            )
+            self._active_sockets_lock = threading.Lock()
+            self._active_sockets: set[socket.socket] = set()
+            super().__init__(
+                server_address,
+                request_handler_class,
+                bind_and_activate=bind_and_activate,
+            )
+
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not self._connection_slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            with self._active_sockets_lock:
+                self._active_sockets.add(request)
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                with self._active_sockets_lock:
+                    self._active_sockets.discard(request)
+                self._connection_slots.release()
+                self.shutdown_request(request)
+                raise
+
+        def process_request_thread(
+            self, request: Any, client_address: Any
+        ) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                with self._active_sockets_lock:
+                    self._active_sockets.discard(request)
+                self._connection_slots.release()
 
     server = _Server.__new__(_Server)
     server._construction_pending = True

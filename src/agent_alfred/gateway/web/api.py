@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import wraps
-from html import escape
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
@@ -1005,10 +1004,9 @@ def _runs_payload(page) -> dict[str, Any]:
 def _run_json(run) -> dict[str, Any]:
     return {
         "run_id": run.run_id,
-        # Purpose is display text on this HTTP surface. Escaping at the server
-        # edge keeps future, unknown values visible without delegating markup
-        # safety to every browser renderer; today's closed values are unchanged.
-        "purpose": escape(run.purpose, quote=True),
+        # JSON carries the raw purpose text (served as application/json with
+        # X-Content-Type-Options: nosniff); browser renderers assign textContent.
+        "purpose": run.purpose,
         "filter": run.filter,
         "purpose_known": run.purpose_known,
         "admission_state": run.admission_state,

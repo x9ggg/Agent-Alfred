@@ -65,6 +65,7 @@ export class MemorySync {
   }
   /** A (re)connected stream: read the persisted revision before any body. @param {string} instance */
   async connected(instance) {
+    if (this.instance && this.instance !== instance) this.revision = -1;
     this.instance = instance;
     const connection = ++this.connections;
     this.enter("verifying");
@@ -72,7 +73,12 @@ export class MemorySync {
       const response = await fetch("/api/memory/state");
       const body = await response.json();
       if (connection !== this.connections) return;
-      if (!response.ok || body.process_instance_id !== instance)
+      if (
+        !response.ok ||
+        body.process_instance_id !== instance ||
+        typeof body.memory_revision !== "number" ||
+        !Number.isFinite(body.memory_revision)
+      )
         throw new Error("memory state unavailable");
       this.revision = Math.max(this.revision, body.memory_revision);
       this.enter("online");
@@ -412,7 +418,11 @@ function receiptsPanel(page) {
         continue;
       if (++settled > 20) entries.splice(i, 1);
     }
-    sessionStorage.setItem(RECEIPTS_KEY, JSON.stringify(entries));
+    try {
+      sessionStorage.setItem(RECEIPTS_KEY, JSON.stringify(entries));
+    } catch {
+      /* Storage may be unavailable or full; keep the in-memory receipt list. */
+    }
   }
   /** @param {Wire} entry @param {Wire} body */
   function committed(entry, body) {
@@ -922,6 +932,8 @@ function recordPanel(kind, page) {
   let detailRequest = 0;
   let disposed = false;
   let choosing = false;
+  let savingEdit = false;
+  let creating = false;
   let detailMessage = "";
   // The version the user chose to delete; a changed record needs a new choice.
   /** @type {number|null} */ let confirming = null;
@@ -1228,35 +1240,42 @@ function recordPanel(kind, page) {
     return { kind, action: "update", payload, expected_version: draft.base };
   }
   async function submitEdit() {
-    if (!editing) return;
+    if (!editing || savingEdit || disposed) return;
     const draft = editing;
     const request = editRequest(draft);
     const submitted = editValues();
     editAttempt = operationFor(editAttempt, request);
+    savingEdit = true;
     saveEdit.disabled = true;
-    const response = await page.submit({
-      schema_version: 1,
-      operation_id: editAttempt.operation_id,
-      ...request,
-    });
-    saveEdit.disabled = false;
+    /** @type {PostResult} */ let response;
+    try {
+      response = await page.submit({
+        schema_version: 1,
+        operation_id: editAttempt.operation_id,
+        ...request,
+      });
+    } finally {
+      savingEdit = false;
+      if (!disposed) saveEdit.disabled = false;
+    }
     if (disposed || editing !== draft) return;
     if (!response.unconfirmed) editAttempt = null;
     if (response.ok) {
       const result = response.body?.result;
+      const version = result?.record_version;
       const unchanged = JSON.stringify(editValues()) === JSON.stringify(submitted);
       if (unchanged) clearDraft();
       else {
         // The receipt belongs to the submitted values. Preserve subsequent
         // input and compare it with the version that was actually committed.
         draft.original = submitted;
-        draft.base = result.record_version;
+        if (typeof version === "number") draft.base = version;
         editNotice.textContent = "此前修改已确认保存；提交后新增的编辑尚未保存。";
       }
       detailMessage =
         result?.status === "updated"
-          ? `已更新到版本 ${result.record_version}。`
-          : `内容无变化（版本 ${result?.record_version}）。`;
+          ? `已更新到版本 ${version ?? "未知"}。`
+          : `内容无变化（版本 ${version ?? "未知"}）。`;
       void verify();
       return;
     }
@@ -1306,6 +1325,7 @@ function recordPanel(kind, page) {
       operation_id: deleteAttempt.operation_id,
       ...request,
     });
+    if (disposed) return;
     if (!response.unconfirmed) deleteAttempt = null;
     if (selected?.id !== record.id) return;
     if (response.ok) {
@@ -1331,19 +1351,26 @@ function recordPanel(kind, page) {
     void create();
   });
   async function create() {
+    if (creating || disposed) return;
     const request = createRequest();
     createAttempt = operationFor(createAttempt, request);
     const attempt = createAttempt;
     updateCreateSummary();
     createDraftVerified = page.sync.invalidations;
+    creating = true;
     createButton.disabled = true;
-    const response = await page.submit({
-      schema_version: 1,
-      operation_id: createAttempt.operation_id,
-      ...request,
-    });
+    /** @type {PostResult} */ let response;
+    try {
+      response = await page.submit({
+        schema_version: 1,
+        operation_id: createAttempt.operation_id,
+        ...request,
+      });
+    } finally {
+      creating = false;
+      if (!disposed) createButton.disabled = false;
+    }
     if (disposed) return;
-    createButton.disabled = false;
     if (!response.unconfirmed && createAttempt === attempt) createAttempt = null;
     if (response.ok) {
       const result = response.body?.result;
@@ -1353,8 +1380,8 @@ function recordPanel(kind, page) {
       createForm.hidden = false;
       createNotice.textContent =
         result?.status === "saved"
-          ? `已保存（ID ${result.memory_id}，版本 ${result.record_version}）。`
-          : `已存在同一条记忆（ID ${result?.memory_id}），未新增。`;
+          ? `已保存（ID ${result?.memory_id ?? "未知"}，版本 ${result?.record_version ?? "未知"}）。`
+          : `已存在同一条记忆（ID ${result?.memory_id ?? "未知"}），未新增。`;
       if (!unchanged) createNotice.append("提交后新增的输入尚未保存，已保留。");
       return;
     }
@@ -1704,7 +1731,11 @@ function actionRunner({ note, readPath, csrf, describe, settled }) {
     return stored(key)?.action.operation_id === action.operation_id;
   }
   function persist() {
-    sessionStorage.setItem(ACTIONS_KEY, JSON.stringify(actionEntries));
+    try {
+      sessionStorage.setItem(ACTIONS_KEY, JSON.stringify(actionEntries));
+    } catch {
+      /* Storage may be unavailable or full; keep the in-memory action list. */
+    }
     for (const update of actionViews.values()) update();
   }
   /** @param {string} key @param {Wire} action @param {string} text */

@@ -1,5 +1,8 @@
 /** @typedef {Record<string, any>} Wire */
 
+const INITIAL_RECONNECT_MS = 250;
+const MAX_RECONNECT_MS = 10_000;
+
 /** A single EventSource for the shell; asynchronous decoding stays in wire order. */
 export class Stream {
   /** @param {(kind:string, body:Wire, first:boolean)=>void} receive @param {()=>void} disconnected */
@@ -8,9 +11,24 @@ export class Stream {
     this.disconnected = disconnected;
     /** @type {EventSource|null} */ this.source = null;
     this.generation = 0;
+    /** @type {ReturnType<typeof setTimeout>|null} */ this.reconnectTimer = null;
+    this.reconnectDelay = INITIAL_RECONNECT_MS;
+  }
+  close() {
+    this.generation++;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.source?.close();
+    this.source = null;
   }
   /** @param {string|null} session */
   connect(session) {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.source?.close();
     const generation = ++this.generation;
     const url =
@@ -33,6 +51,7 @@ export class Stream {
       epoch++;
       candidate = null;
       fragments = [];
+      size = 0;
       this.disconnected();
     });
     for (const kind of [
@@ -51,7 +70,10 @@ export class Stream {
               return;
             if (kind !== "domain_event") {
               this.receive(kind, JSON.parse(data), first);
-              if (kind === "state_patch") first = false;
+              if (kind === "state_patch") {
+                first = false;
+                this.reconnectDelay = INITIAL_RECONNECT_MS;
+              }
               return;
             }
             const match = data.match(
@@ -90,6 +112,7 @@ export class Stream {
             const raw = fragments.join("");
             candidate = null;
             fragments = [];
+            size = 0;
             const canonical = `{"event":${JSON.stringify(meta.event)},"event_id":${JSON.stringify(meta.event_id)},"payload":${raw}}`;
             const digest = await crypto.subtle.digest(
               "SHA-256",
@@ -104,11 +127,24 @@ export class Stream {
             this.receive(kind, { ...JSON.parse(raw), seq: meta.seq }, false);
           })
           .catch(() => {
-            if (generation !== this.generation) return;
+            if (generation !== this.generation || currentEpoch !== epoch)
+              return;
+            epoch++;
+            candidate = null;
+            fragments = [];
+            size = 0;
             this.disconnected();
             source.close();
+            if (this.source === source) this.source = null;
             // Reopening obtains an atomic snapshot, never a partial checkpoint.
-            this.connect(session);
+            const delay = this.reconnectDelay;
+            this.reconnectDelay = Math.min(delay * 2, MAX_RECONNECT_MS);
+            if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = setTimeout(() => {
+              this.reconnectTimer = null;
+              if (generation !== this.generation) return;
+              this.connect(session);
+            }, delay);
           });
       });
     }

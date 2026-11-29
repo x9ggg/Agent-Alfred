@@ -4,14 +4,15 @@ test('Overview, Run list and details distinguish all known purposes from an unkn
   // These are the closed Run purpose values from _schema/contracts.py, plus a
   // future value. Only the HTTP read payload is controlled; renderers are real.
   const purposes = [
-    ['chat', '普通聊天'],
-    ['inference_probe', '推理探针'],
-    ['consolidation', '记忆提炼'],
-    ['aggregation', '手动聚合'],
-    ['future-purpose', null],
+    ['chat', '普通聊天', 'purpose-chat'],
+    ['inference_probe', '推理探针', 'purpose-inference_probe'],
+    ['consolidation', '记忆提炼', 'purpose-consolidation'],
+    ['aggregation', '手动聚合', 'purpose-aggregation'],
+    ['future-purpose', null, 'purpose-future-purpose'],
+    ['future-<img src=x onerror=alert(1)>&"\'', null, 'purpose-future-html'],
   ];
-  const runs = purposes.map(([purpose, label]) => ({
-    run_id: `purpose-${purpose}`,
+  const runs = purposes.map(([purpose, label, runId]) => ({
+    run_id: runId,
     purpose,
     purpose_known: label !== null,
     filter: ['chat', 'aggregation'].includes(purpose) ? 'chat' : 'system',
@@ -40,24 +41,27 @@ test('Overview, Run list and details distinguish all known purposes from an unkn
 
   await page.goto('/overview');
   await expect(page.locator('.overview-run')).toHaveCount(purposes.length);
-  for (const [purpose, label] of purposes) {
-    const card = page.locator(`.overview-run[data-run-id="purpose-${purpose}"]`);
+  for (const [purpose, label, runId] of purposes) {
+    const card = page.locator(`.overview-run[data-run-id="${runId}"]`);
     await expect(card).toContainText(label ?? `未知用途：${purpose}`);
+    await expect(card.locator('img')).toHaveCount(0);
     if (label !== null) await expect(card).not.toContainText('未知用途');
   }
   await page.getByRole('link', {name: '查看全部运行', exact: true}).click();
-  for (const [purpose, label] of purposes) {
+  for (const [purpose, label, runId] of purposes) {
     const expected = label === null ? `${purpose}（未知用途）` : `${label}（${purpose}）`;
-    const row = page.getByRole('table', {name: '运行记录'}).locator(`[data-source-id="purpose-${purpose}"]`);
+    const row = page.getByRole('table', {name: '运行记录'}).locator(`[data-source-id="${runId}"]`);
     await expect(row.getByText(expected, {exact: true})).toBeVisible();
+    await expect(row.locator('img')).toHaveCount(0);
   }
   // Read each detail directly: restoring a list source has a separate identity
   // contract and is covered by the source-navigation tests.
-  for (const [purpose, label] of purposes) {
+  for (const [purpose, label, runId] of purposes) {
     const expected = label === null ? `${purpose}（未知用途）` : `${label}（${purpose}）`;
-    await page.goto(`/runs/${encodeURIComponent(`purpose-${purpose}`)}?filter=all`);
+    await page.goto(`/runs/${encodeURIComponent(runId)}?filter=all`);
     const summary = page.getByRole('region', {name: '运行摘要', exact: true});
     await expect(summary.getByText(expected, {exact: true})).toBeVisible();
+    await expect(summary.locator('img')).toHaveCount(0);
     if (label !== null) await expect(summary).not.toContainText('未知用途');
   }
 });

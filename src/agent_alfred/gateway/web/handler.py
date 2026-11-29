@@ -168,12 +168,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
     # HTTP/1.1 so the SSE response can be a plain stream; every other
     # response therefore has to carry a Content-Length, which _send does.
     protocol_version = "HTTP/1.1"
+    # Bound request line, headers, and ordinary request IO so a stalled client
+    # cannot hold a handler thread and connection slot forever. SSE clears
+    # this timeout right before handing the socket to the broker writer.
+    timeout = 15.0
 
     @property
     def _context(self) -> HandlerContext:
         return self.server.context  # type: ignore[attr-defined]
 
     # -- plumbing ----------------------------------------------------------
+
+    def handle_one_request(self) -> None:
+        self._response_started = False
+        super().handle_one_request()
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self._response_started = True
+        super().send_response(code, message)
 
     def log_message(self, *args: object) -> None:
         """Silence the default stderr log.
@@ -199,11 +211,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         del message, explain
         self.close_connection = True
-        self._send(
-            code,
-            {"code": "bad_request"},
-            extra=(("Connection", "close"),),
-        )
+        if getattr(self, "_response_started", False):
+            return
+        try:
+            self._send(
+                code,
+                {"code": "bad_request"},
+                extra=(("Connection", "close"),),
+            )
+        except OSError:
+            pass
 
     def _send(
         self,
@@ -243,12 +260,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
 
     def _read_body(self, length: int) -> tuple[dict[str, Any] | None, str | None]:
-        body = self.rfile.read(length)
+        timeout = self.timeout if self.timeout is not None else 15.0
+        sock = getattr(self, "connection", None)
+        gettimeout = getattr(sock, "gettimeout", None)
+        settimeout = getattr(sock, "settimeout", None)
+        previous = gettimeout() if gettimeout is not None else None
+        deadline = time.monotonic() + timeout
+        chunks = bytearray()
+        try:
+            while len(chunks) < length:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self.close_connection = True
+                    raise TimeoutError("request body read timed out")
+                if settimeout is not None:
+                    settimeout(left)
+                remaining = length - len(chunks)
+                read1 = getattr(self.rfile, "read1", None)
+                if read1 is not None:
+                    piece = read1(min(remaining, 65536))
+                else:
+                    piece = self.rfile.read(min(remaining, 65536))
+                if not piece:
+                    self._request_body_pending = False
+                    return None, "body_not_json"
+                chunks.extend(piece)
+        finally:
+            if settimeout is not None:
+                try:
+                    settimeout(previous)
+                except OSError:
+                    pass
         self._request_body_pending = False
-        if len(body) != length:
+        if len(chunks) != length:
             return None, "body_not_json"
         try:
-            payload = json.loads(body.decode("utf-8"))
+            payload = json.loads(bytes(chunks).decode("utf-8"))
         except ValueError, UnicodeDecodeError:
             return None, "body_not_json"
         if not isinstance(payload, dict):
@@ -292,6 +339,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._handle("CONNECT")
 
     def _handle(self, method: str) -> None:
+        self._response_started = False
         context = self._context
         if (
             method == "POST"
@@ -302,11 +350,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             from agent_alfred.gateway.web.trace_export_api import native_authorize
             registration = object()
             try:
-                if context.begin_request(registration, stream=False):
-                    try:
-                        native_authorize(self)
-                    except (OSError, ValueError):
-                        self.close_connection = True
+                if not context.begin_request(registration, stream=False):
+                    self._request_body_pending = True
+                    self.close_connection = True
+                    self._send(503, {"code": "shutting_down"})
+                    return
+                try:
+                    native_authorize(self)
+                except (OSError, ValueError):
+                    self.close_connection = True
             finally:
                 context.end_request(registration)
             return
@@ -337,7 +389,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             from agent_alfred.gateway.web.trace_export_api import dispatch
             body = None
             if method == "POST":
-                body, error = self._read_body(authorization.body_length or 0)
+                try:
+                    body, error = self._read_body(authorization.body_length or 0)
+                except TimeoutError:
+                    self.close_connection = True
+                    try:
+                        self._send(408, {"code": "request_timeout"})
+                    except OSError:
+                        pass
+                    return
                 if error:
                     self._send(400, {"code": "invalid_request"})
                     return
@@ -354,11 +414,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._route_get(path)
             else:
                 self._route_write(method, path, authorization)
+        except ConnectionError:
+            self.close_connection = True
+        except TimeoutError:
+            self.close_connection = True
+            if not getattr(self, "_response_started", False):
+                try:
+                    self._send(408, {"code": "request_timeout"})
+                except OSError:
+                    pass
         except Exception:  # noqa: BLE001 - see below
             # An unhandled error in one request must not take the process
             # down or leak a traceback into a browser. 500 is the honest
             # answer: something went wrong here, and nothing about what.
-            self._send(500, {"code": "internal_error"})
+            if getattr(self, "_response_started", False):
+                self.close_connection = True
+                return
+            try:
+                self._send(500, {"code": "internal_error"})
+            except OSError:
+                self.close_connection = True
 
     def _read_cancelled(self):
         """Observe this peer's disconnect without consuming a pipelined request."""
@@ -882,6 +957,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 proof_owner.raise_incomplete(exc)
             self.close_connection = True
             return
+        settimeout = getattr(self.connection, "settimeout", None)
+        if settimeout is not None:
+            try:
+                settimeout(None)
+            except OSError:
+                pass
         try:
             handle = context.broker.start_stream(proof)
             proof_owner.transfer(proof)

@@ -158,6 +158,18 @@ function updateSend() {
   for (const listener of sessionActionListeners) listener();
   if(createdSessions.size)renderShellStatus();
 }
+/** @param {unknown} href @returns {string|null} */
+function safeRunHref(href) {
+  if (typeof href !== "string" || !href) return null;
+  try {
+    const url = new URL(href, location.origin);
+    return url.origin === location.origin && url.pathname.startsWith("/runs/")
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
 /** @param {Wire|null} summary */
 function renderBusy(summary) {
   busySummary = summary;
@@ -180,17 +192,14 @@ function renderBusy(summary) {
       `${summary.gateway === "cli" ? "CLI" : summary.gateway === "web" ? "Web" : summary.gateway} · ${summary.started_at || "尚未开始"}${summary.current_step === null ? "" : " · Step " + summary.current_step}`,
     ),
   );
-  const href = summary.navigation?.href;
-  if (typeof href === "string") {
-    const url = new URL(href, location.origin);
-    if (url.origin === location.origin && url.pathname.startsWith("/runs/")) {
-      const link = node("a", "查看当前运行");
-      link.href = url.href;
-      card.append(link);
-    }
+  const href = safeRunHref(summary.navigation?.href);
+  if (href) {
+    const link = node("a", "查看当前运行");
+    link.href = href;
+    card.append(link);
   }
 }
-/** @type {Map<string,{element:HTMLElement,signature:string}>} */ const messageNodes=new Map();
+/** @type {Map<string,{element:HTMLElement,signature:string,cleanup?:()=>void}>} */ const messageNodes=new Map();
 /** @type {Wire|null} */ let locationTarget=null;
 let locateGeneration=0;
 /** @type {AbortController|null} */ let locateController=null;
@@ -288,7 +297,8 @@ function renderShellStatus() {
   const dot=node('span');dot.className=dotClass;dot.dataset.shellDot=running?'run':'connection';dot.setAttribute('aria-hidden','true');
   summary.append(dot);
   summary.append(node('span',facts.join(' · ')));status.append(summary);
-  if(busySummary?.navigation?.href){const link=node('a','查看当前运行');link.href=busySummary.navigation.href;status.append(link);}
+  const busyHref=safeRunHref(busySummary?.navigation?.href);
+  if(busyHref){const link=node('a','查看当前运行');link.href=busyHref;status.append(link);}
   if(terminalStatus && !busySummary){const link=node('a','查看最近运行结果');link.href='/runs/'+encodeURIComponent(terminalStatus.run_id);status.append(link);}
   if(processGap && typeof processGap.run_id==='string'){const link=node('a','查看过程缺口');link.href='/runs/'+encodeURIComponent(processGap.run_id);status.append(link);}
   if(unread&&!unread.seen){const show=node('button','查看新回复');show.onclick=()=>{shell.openPanel('mainbar');returnLatest();};status.append(show);}
@@ -382,17 +392,18 @@ function renderMessages() {
   if(locationTarget && !items.has('run:'+locationTarget.run_id) && locationTarget.loading)items.set('location-loading',{key:'location-loading',text:'正在读取目标记录…'});
   const temporary=progress.text(session);if(temporary)items.set('temporary',{key:'temporary',text:temporary});
   const liveKeys=new Set(items.keys());
-  for(const [key,entry] of messageNodes)if(!liveKeys.has(key)){entry.element.remove();messageNodes.delete(key);}
+  for(const [key,entry] of messageNodes)if(!liveKeys.has(key)){entry.cleanup?.();entry.element.remove();messageNodes.delete(key);}
   let position=0;
   for(const [key,item] of items) {
     const signature=JSON.stringify(item);let entry=messageNodes.get(key);
     if(!entry){entry={element:node('article'),signature:''};entry.element.tabIndex=-1;messageNodes.set(key,entry);}
     const article=entry.element;
     if(entry.signature!==signature) {
+      entry.cleanup?.();entry.cleanup=undefined;
       entry.signature=signature;article.replaceChildren();
       if(typeof item.run_id==='string')article.dataset.runId=item.run_id;
       article.dataset.replyComplete=String(item.type==='run_pair'?!!item.assistant&&item.reply_disposition!=='no_reply':item.type==='projection'&&!item.loading&&!item.recording_unverified&&typeof item.text==='string'&&['recorded','failed','pending'].includes(item.recording_state));
-      if(item.aggregation)aggregationFacts(article,item.aggregation,memory);
+      if(item.aggregation)entry.cleanup=aggregationFacts(article,item.aggregation,memory);
       if(item.type==='run_pair') {
         if(item.user)article.append(messageBubble(textBlocks(item.user),'user'));
         if(item.assistant)article.append(messageBubble(textBlocks(item.assistant),'assistant'));
@@ -425,7 +436,7 @@ function renderMessages() {
 }
 function resetHistory() {
   sessionGeneration++;
-  retireLocation();locationTarget=null;messageNodes.clear();element("messages").replaceChildren();restoreUnread();
+  retireLocation();locationTarget=null;for(const entry of messageNodes.values())entry.cleanup?.();messageNodes.clear();element("messages").replaceChildren();restoreUnread();
   historyRequest++;
   historyItems = [];
   historyCursor = "";
@@ -904,7 +915,50 @@ window.addEventListener("offline", () => {
   updateSend();
   publishState();
 });
-window.addEventListener("online", () => stream.connect(session));
+/** @type {ReturnType<typeof setTimeout>|null} */ let bootTimer = null;
+let bootDelay = 500;
+let booted = false;
+let booting = false;
+async function bootEntry() {
+  if (booted || booting) return;
+  if (bootTimer !== null) {
+    clearTimeout(bootTimer);
+    bootTimer = null;
+  }
+  booting = true;
+  try {
+    const response = await fetch("/api/entry");
+    const entry = await response.json();
+    if (
+      !response.ok ||
+      typeof entry?.csrf_token !== "string" ||
+      typeof entry?.instance_id !== "string"
+    )
+      throw new Error("连接不可用");
+    booted = true;
+    bootDelay = 500;
+    csrf = entry.csrf_token;
+    error.textContent = "";
+    updateSend();
+    instance = entry.instance_id;
+    stream.connect(session);
+  } catch {
+    error.textContent = "连接不可用；草稿仍保留在本标签页。";
+    const delay = bootDelay;
+    bootDelay = Math.min(delay * 2, 10_000);
+    bootTimer = setTimeout(() => {
+      bootTimer = null;
+      void bootEntry();
+    }, delay);
+  } finally {
+    booting = false;
+  }
+  if (booted) await loadMessages();
+}
+window.addEventListener("online", () => {
+  if (!booted) void bootEntry();
+  else stream.connect(session);
+});
 window.addEventListener("pagehide", () => databaseView?.suspend());
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) databaseView?.restoredFromCache();
@@ -980,15 +1034,4 @@ async function createSession(reveal = false) {
 element("new-session").addEventListener("click", () => void createSession());
 restoreDraft();
 restoreUnread();
-try {
-  const response = await fetch("/api/entry");
-  const entry = await response.json();
-  if (!response.ok) throw new Error("连接不可用");
-  csrf = entry.csrf_token;
-  updateSend();
-  instance = entry.instance_id;
-  stream.connect(session);
-  await loadMessages();
-} catch {
-  error.textContent = "连接不可用；草稿仍保留在本标签页。";
-}
+await bootEntry();

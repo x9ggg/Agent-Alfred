@@ -13,6 +13,7 @@ the run transcript.
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -227,6 +228,9 @@ def main(
     """
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.port is not None and not (1 <= args.port <= 65535):
+        parser.error("--port must be between 1 and 65535")
 
     if args.aggregate is not None and (
         not args.session or args.message is not None or args.serve
@@ -498,18 +502,34 @@ def serve_dashboard(
         factory=factory,
         credentials=credentials,
     )
+    waiter = stop if stop is not None else threading.Event()
+    previous_sigterm: Any = None
+    sigterm_installed = False
+    if (
+        hasattr(signal, "SIGTERM")
+        and threading.current_thread() is threading.main_thread()
+    ):
+
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            waiter.set()
+
+        previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        sigterm_installed = True
     failure: int | None = None
     try:
         failure = _start_or_report(runtime, stream)
         if failure is None:
             _announce(runtime.descriptor, stream)
             try:
-                waiter = stop if stop is not None else threading.Event()
                 waiter.wait()
             except KeyboardInterrupt:
                 pass
     finally:
-        close_complete = _close_runtime_preserving_control(runtime, stream)
+        try:
+            close_complete = _close_runtime_preserving_control(runtime, stream)
+        finally:
+            if sigterm_installed:
+                signal.signal(signal.SIGTERM, previous_sigterm)
     if failure is not None:
         return failure
     return 0 if close_complete else 1

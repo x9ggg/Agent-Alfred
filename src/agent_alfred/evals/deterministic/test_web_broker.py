@@ -8879,3 +8879,74 @@ def test_domain_and_patch_delivery_offer_outside_the_broker_registry_lock(
     harness.deliver()
 
     assert _LockCheckingQueue.offers == 2
+
+
+def test_startup_replay_retries_on_benign_append_epoch_bump(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A concurrent non-evicting append retries startup replay instead of dropping."""
+    ring = ReplayRing(
+        budget=frames.FrameBudget(frames=16, encoded_bytes=1 << 20)
+    )
+    harness = Harness(ring=ring)
+    harness.emit_many(2)
+    handle = harness.connect(cursor=cursor_for(0))
+    assert handle.writer is not None
+
+    real_fetch = ring.bounded_entries_after
+    calls = 0
+
+    def fetch_with_benign_append(progress, through_seq, budget):
+        nonlocal calls
+        calls += 1
+        batch = real_fetch(progress, through_seq, budget)
+        if calls == 1:
+            # Benign append: bumps ring generation while seq 1..2 remain retained.
+            harness.emit(RunStarted(purpose="chat"), run_id="benign-concurrent")
+        return batch
+
+    monkeypatch.setattr(ring, "bounded_entries_after", fetch_with_benign_append)
+    delivered: list[PreparedFrames] = []
+    assert handle.writer.deliver_startup(delivered.append) is True
+    assert calls >= 2
+    assert replay_ids(delivered) == [1, 2]
+    assert handle.queue.current_cost == frames.FrameCost(0, 0)
+
+
+def test_close_unblocks_wedged_connection_promptly_without_burning_full_timeout() -> (
+    None
+):
+    """Closing a wedged socket interrupts its writer well before the 2s deadline."""
+    write_entered = threading.Event()
+    unblocked = threading.Event()
+
+    class UnblockableWedged(FakeConnection):
+        def write(self, data: bytes) -> None:
+            del data
+            write_entered.set()
+            unblocked.wait(5.0)
+            raise OSError("socket closed by shutdown")
+
+        def close(self) -> None:
+            super().close()
+            unblocked.set()
+
+    broker = SSEBroker(
+        process_instance_id=INSTANCE,
+        snapshot=runtime_snapshot(),
+        session_is_valid=lambda _sid: "valid",
+    )
+    broker.start()
+    connection = UnblockableWedged()
+    handle = broker.connect(connection=connection)
+    try:
+        assert write_entered.wait(2.0), "writer did not enter wedged write"
+        started = time.monotonic()
+        assert broker.close(timeout=2.0) is True
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.8, f"close burned {elapsed:.2f}s before unblocking socket"
+        assert connection.closed is True
+        assert handle.finished.is_set() is True
+    finally:
+        unblocked.set()
+        broker.close(timeout=2.0)

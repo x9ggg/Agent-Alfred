@@ -26,6 +26,7 @@ module never sets it and there is no code path that adds it.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -61,6 +62,67 @@ __all__ = [
 ]
 
 
+def _parse_port(raw: str) -> int | None:
+    """Parse one ASCII decimal TCP port in 1..65535."""
+    if not raw or not raw.isascii() or not raw.isdecimal():
+        return None
+    if raw[0] == "0" or len(raw) > 5:
+        return None
+    port = int(raw)
+    return port if 1 <= port <= 65535 else None
+
+
+def _is_ipv4_literal(text: str) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _parse_host_port(value: str) -> tuple[str, int | None] | None:
+    """Parse a Host header into ``(normalized_name, port)`` or ``None``."""
+    text = value.strip().lower()
+    if not text:
+        return None
+    if any(ch.isspace() for ch in text):
+        return None
+    if "@" in text or "/" in text or "\\" in text or "?" in text or "#" in text:
+        return None
+    if text.startswith("["):
+        # An IPv6 literal: [::1] or [::1]:7717. No name inside the brackets
+        # is ever compared, because none of them is a loopback name we bind.
+        end = text.find("]")
+        if end <= 1:
+            return None
+        host = text[: end + 1]
+        rest = text[end + 1 :]
+        if not rest:
+            return host, None
+        if not rest.startswith(":"):
+            return None
+        port = _parse_port(rest[1:])
+        if port is None:
+            return None
+        return host, port
+    if text.count(":") > 1:
+        # More than one colon and no brackets is not a host:port pair.
+        return None
+    host, sep, port_raw = text.partition(":")
+    port: int | None = None
+    if sep:
+        port = _parse_port(port_raw)
+        if port is None:
+            return None
+    if host.endswith("."):
+        host = host[:-1]
+        if not host or host.endswith(".") or _is_ipv4_literal(host):
+            return None
+    if not host:
+        return None
+    return host, port
+
+
 def normalize_host(value: str) -> str | None:
     """Reduce a Host header to the bare name it names, or None if it lies.
 
@@ -71,35 +133,12 @@ def normalize_host(value: str) -> str | None:
     rebinding attack needs.
 
     ``None`` means the value is not a host:port pair at all, which covers
-    userinfo (``evil.com@127.0.0.1``), paths, and malformed ports. Each of
-    those is a refusal rather than a best-effort parse.
+    userinfo (``evil.com@127.0.0.1``), paths, malformed ports, and trailing
+    dots on IPv4 literals. Each of those is a refusal rather than a
+    best-effort parse.
     """
-    text = value.strip().lower()
-    if not text:
-        return None
-    if "@" in text or "/" in text or "\\" in text or "?" in text:
-        return None
-    if text.startswith("["):
-        # An IPv6 literal: [::1] or [::1]:7717. No name inside the brackets
-        # is ever compared, because none of them is a loopback name we bind.
-        end = text.find("]")
-        if end < 0:
-            return None
-        host = text[: end + 1]
-        rest = text[end + 1 :]
-        if rest and not rest.startswith(":"):
-            return None
-        return host
-    if text.count(":") > 1:
-        # More than one colon and no brackets is not a host:port pair.
-        return None
-    host, _, port = text.partition(":")
-    if port and not port.isdigit():
-        return None
-    host = host.rstrip(".")
-    if not host:
-        return None
-    return host
+    parsed = _parse_host_port(value)
+    return None if parsed is None else parsed[0]
 
 
 def normalize_origin(value: str) -> str | None:
@@ -177,24 +216,47 @@ class RequestGuard:
         """Validate once and return the values downstream request IO may use."""
         body_length, framing_error, body_declared = _request_framing(headers)
 
-        host = _header(headers, "host")
-        if host is None:
+        hosts = _header_values(headers, "host")
+        if not hosts:
             return _rejection(
                 400,
                 "missing_host",
                 "a Host header is required on every request",
                 body_declared=body_declared,
             )
-        name = normalize_host(host)
-        if name is None or name not in ALLOWED_HOST_NAMES:
+        if len(hosts) > 1:
+            return _rejection(
+                400,
+                "host_not_allowed",
+                "exactly one Host header is allowed",
+                body_declared=body_declared,
+            )
+        parsed = _parse_host_port(hosts[0])
+        if parsed is None:
             return _rejection(
                 400,
                 "host_not_allowed",
                 "the Host header does not name this machine",
                 body_declared=body_declared,
             )
-        origin = _header(headers, "origin")
-        if origin is not None and normalize_origin(origin) not in self._origins:
+        name, port = parsed
+        port_matches = port == self._port or (port is None and self._port == 80)
+        if name not in ALLOWED_HOST_NAMES or not port_matches:
+            return _rejection(
+                400,
+                "host_not_allowed",
+                "the Host header does not name this machine",
+                body_declared=body_declared,
+            )
+        origins = _header_values(headers, "origin")
+        if len(origins) > 1:
+            return _rejection(
+                403,
+                "origin_not_allowed",
+                "exactly one Origin header is allowed",
+                body_declared=body_declared,
+            )
+        if origins and normalize_origin(origins[0]) not in self._origins:
             # 403 rather than 400: the request was well formed, it came from
             # somewhere we do not answer. The body says nothing about what
             # the whitelist contains, so a probe learns nothing.
@@ -204,11 +266,28 @@ class RequestGuard:
                 "the Origin is not this Dashboard",
                 body_declared=body_declared,
             )
+        csrf_values = _header_values(headers, CSRF_HEADER)
+        if len(csrf_values) > 1:
+            return _rejection(
+                403,
+                "csrf_rejected",
+                "exactly one CSRF header is allowed",
+                body_declared=body_declared,
+            )
+        content_types = _header_values(headers, "content-type")
         if method.upper() in WRITE_METHODS:
             return self._check_write(
-                headers,
+                csrf_values=csrf_values,
+                content_types=content_types,
                 body_length=body_length,
                 framing_error=framing_error,
+                body_declared=body_declared,
+            )
+        if len(content_types) > 1:
+            return _rejection(
+                415,
+                "content_type_not_allowed",
+                "exactly one Content-Type header is allowed",
                 body_declared=body_declared,
             )
         if framing_error is not None:
@@ -217,13 +296,14 @@ class RequestGuard:
 
     def _check_write(
         self,
-        headers: Mapping[str, str],
         *,
+        csrf_values: list[str],
+        content_types: list[str],
         body_length: int | None,
         framing_error: Rejection | None,
         body_declared: bool,
     ) -> AuthorizedRequest | Rejection:
-        token = _header(headers, CSRF_HEADER)
+        token = csrf_values[0] if csrf_values else None
         try:
             token_matches = token is not None and hmac.compare_digest(
                 token, self._csrf_token
@@ -238,7 +318,14 @@ class RequestGuard:
                 "a valid CSRF token is required to write",
                 body_declared=body_declared,
             )
-        content_type = (_header(headers, "content-type") or "").split(";")[0]
+        if len(content_types) > 1:
+            return _rejection(
+                415,
+                "content_type_not_allowed",
+                "exactly one Content-Type header is allowed",
+                body_declared=body_declared,
+            )
+        content_type = (content_types[0] if content_types else "").split(";")[0]
         if content_type.strip().lower() != JSON_CONTENT_TYPE:
             return _rejection(
                 415,
@@ -350,5 +437,13 @@ def _header_values(headers: Mapping[str, str], name: str) -> list[str]:
         values = get_all(name)
         if values is not None:
             return list(values)
+    target = name.lower()
+    matched = [
+        candidate
+        for key, candidate in headers.items()
+        if key.lower() == target
+    ]
+    if matched:
+        return matched
     value = _header(headers, name)
     return [] if value is None else [value]

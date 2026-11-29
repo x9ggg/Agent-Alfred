@@ -103,6 +103,13 @@ _DRAIN_TIMEOUT_S = 2.0
 # socket and asks the browser to try again. Neither path may ship the stale
 # patch it just lost the race to register.
 _MAX_PATCH_CAPTURES = 4
+# How many times a startup replay slice retries when a benign concurrent
+# append bumps the ring's generation without evicting the requested position.
+_MAX_STARTUP_REPLAY_ATTEMPTS = 4
+# Brief grace window for responsive writers to observe StopWriter before
+# close() interrupts wedged sockets, avoiding burning the whole close timeout
+# on the first blocked writer before closing sockets.
+_WRITER_GRACE_JOIN_S = 0.05
 # A lost ``Condition.notify`` cannot leave the dispatcher asleep forever:
 # it periodically rechecks the immutable ingress state and broker debts.
 _INGRESS_RECHECK_S = 0.05
@@ -1606,11 +1613,15 @@ class SSEBroker:
                 handle.queue.stop()
             with self._lock:
                 self._queues_stopped = True
+        remaining = max(0.0, deadline - time.monotonic())
+        grace_deadline = time.monotonic() + min(
+            _WRITER_GRACE_JOIN_S, remaining * 0.25
+        )
         for handle in handles:
             thread = handle.thread
             if thread is None or not thread.is_alive():
                 continue
-            thread.join(max(0.0, deadline - time.monotonic()))
+            thread.join(max(0.0, grace_deadline - time.monotonic()))
             if not thread.is_alive():
                 continue
             # Publish the retained close owner under the same registry lock
@@ -1633,6 +1644,13 @@ class SSEBroker:
                 connection_close_incomplete = True
             else:
                 connection_close_incomplete |= not closed
+        # After interrupting wedged sockets, give the unblocked writer threads
+        # the remaining close budget to finish cleanup and exit.
+        for handle in handles:
+            thread = handle.thread
+            if thread is None or not thread.is_alive():
+                continue
+            thread.join(max(0.0, deadline - time.monotonic()))
         # A dead writer can still own a queue cleanup that failed in its
         # finally block. Resume that exact writer before deciding the registry
         # is drained; successful socket cleanup alone is not completion.
@@ -2320,20 +2338,35 @@ class SSEBroker:
                 raise
 
         try:
-            batch = source.build_and_reserve_startup(
-                fetch,
-                continue_when_closing=progress.event_seq is not None,
-            )
-            if batch.kind != "batch":
-                return batch
-            with self._lock:
-                current = self._ring.replay_batch_is_current(batch)
-            if current:
-                return batch
-            # Queue accounting has its own lock. Cancel only after leaving
-            # the publication lock so neither lock order nor publication
-            # latency depends on a connection queue.
-            source.cancel_startup(batch.cost)
+            for attempt in range(_MAX_STARTUP_REPLAY_ATTEMPTS):
+                batch = source.build_and_reserve_startup(
+                    fetch,
+                    continue_when_closing=progress.event_seq is not None,
+                )
+                if batch.kind != "batch":
+                    return batch
+                with self._lock:
+                    current = self._ring.replay_batch_is_current(batch)
+                    retryable = (
+                        not current
+                        and attempt + 1 < _MAX_STARTUP_REPLAY_ATTEMPTS
+                        and self._startup_replay_progress_retained_locked(
+                            progress
+                        )
+                    )
+                if current:
+                    return batch
+                if retryable:
+                    # Benign append-epoch bump while the requested position is
+                    # still retained: release only this batch's reservation so
+                    # the startup guard stays intact for the retry.
+                    source.release_startup(batch.cost)
+                    continue
+                # Queue accounting has its own lock. Cancel only after leaving
+                # the publication lock so neither lock order nor publication
+                # latency depends on a connection queue.
+                source.cancel_startup(batch.cost)
+                return ReplayBatch(kind="unavailable")
             return ReplayBatch(kind="unavailable")
         except Exception:
             if ring_failure is not None:
@@ -2341,6 +2374,16 @@ class SSEBroker:
                 # so it must run after the broker lock has been released.
                 self._enter_fatal(ring_failure)
             raise
+
+    def _startup_replay_progress_retained_locked(
+        self, progress: ReplayProgress
+    ) -> bool:
+        """Whether ``progress`` is still inside the ring floor under ``_lock``."""
+        if self._fatal is not None or self._ring._generation % 2:
+            return False
+        if progress.event_seq is None:
+            return self._ring.classify_seq(progress.completed_seq) == "valid"
+        return progress.event_seq > self._ring.replay_floor_seq()
 
     @property
     def registrations_in_flight(self) -> int:

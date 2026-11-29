@@ -99,9 +99,19 @@ def test_a_host_that_names_this_machine_normalizes(value: str, expected: str) ->
         "localhost/path",
         "localhost?x=1",
         "localhost\\path",
-        # Malformed ports and bare IPv6 without brackets.
+        # Malformed ports, out-of-range ports, trailing-dot IPv4, and bare IPv6.
+        "localhost:",
+        "127.0.0.1:",
+        "[::1]:",
         "localhost:http",
+        "localhost:0",
+        "localhost:65536",
+        "localhost:999999",
+        "localhost:١",
+        "localhost:²",
         "localhost:7717:9",
+        "127.0.0.1.",
+        "127.0.0.1.:7717",
         "::1",
         "[::1",
         ".",
@@ -165,7 +175,7 @@ def test_the_whitelist_is_exactly_two_entries_on_the_bound_port() -> None:
     ],
 )
 def test_an_origin_from_this_dashboard_is_allowed(origin: str) -> None:
-    assert _read(host="localhost", origin=origin) is None
+    assert _read(host=f"localhost:{PORT}", origin=origin) is None
 
 
 @pytest.mark.parametrize(
@@ -189,7 +199,7 @@ def test_an_origin_from_this_dashboard_is_allowed(origin: str) -> None:
     ],
 )
 def test_a_foreign_origin_is_refused(origin: str) -> None:
-    rejection = _read(host="localhost", origin=origin)
+    rejection = _read(host=f"localhost:{PORT}", origin=origin)
     assert rejection is not None
     assert rejection.status == 403
     assert rejection.code == "origin_not_allowed"
@@ -201,7 +211,7 @@ def test_a_read_without_an_origin_is_allowed() -> None:
     Refusing the missing header would break the stream the Dashboard exists
     to provide; Host and the absent CORS header are what hold this case.
     """
-    assert _read(host="localhost") is None
+    assert _read(host=f"localhost:{PORT}") is None
 
 
 def test_the_origin_check_is_exact_not_prefix_matched() -> None:
@@ -217,7 +227,7 @@ def test_the_origin_check_is_exact_not_prefix_matched() -> None:
 
 def _valid_write(**kwargs: str):
     base = {
-        "host": "localhost",
+        "host": f"localhost:{PORT}",
         CSRF_HEADER: TOKEN,
         "content-type": JSON_CONTENT_TYPE,
         "content-length": "17",
@@ -256,7 +266,7 @@ def test_a_read_is_never_asked_for_a_token() -> None:
     Writes are guarded by the token precisely because reads cannot be; if a
     read needed one, the stream would be impossible.
     """
-    assert _read(host="localhost") is None
+    assert _read(host=f"localhost:{PORT}") is None
 
 
 # --- the body layer --------------------------------------------------------
@@ -324,7 +334,7 @@ from agent_alfred.gateway.web.guard import CSRF_HEADER, RequestGuard
 result = RequestGuard(port=7717, csrf_token="token").authorize(
     method="POST",
     headers={
-        "host": "localhost",
+        "host": "localhost:7717",
         CSRF_HEADER: "token",
         "content-type": "application/json",
         "content-length": "9" * 5000,
@@ -423,7 +433,7 @@ class _RepeatedHeaders(_Headers):
 def test_nonwrite_authorization_reports_a_declared_unconsumed_body(method) -> None:
     result = _guard().authorize(
         method=method,
-        headers=_headers(host="localhost", **{"content-length": "12"}),
+        headers=_headers(host=f"localhost:{PORT}", **{"content-length": "12"}),
     )
     assert isinstance(result, AuthorizedRequest)
     assert result.body_length is None
@@ -433,12 +443,14 @@ def test_nonwrite_authorization_reports_a_declared_unconsumed_body(method) -> No
 def test_transfer_encoding_and_repeated_lengths_fail_closed() -> None:
     transfer = _guard().authorize(
         method="GET",
-        headers=_headers(host="localhost", **{"transfer-encoding": "chunked"}),
+        headers=_headers(
+            host=f"localhost:{PORT}", **{"transfer-encoding": "chunked"}
+        ),
     )
     repeated = _guard().authorize(
         method="GET",
         headers=_RepeatedHeaders(
-            {"host": "localhost", "content-length": "2"},
+            {"host": f"localhost:{PORT}", "content-length": "2"},
             {"content-length": ["2", "2"]},
         ),
     )
@@ -448,3 +460,104 @@ def test_transfer_encoding_and_repeated_lengths_fail_closed() -> None:
     assert isinstance(repeated, Rejection)
     assert repeated.code == "conflicting_content_length"
     assert repeated.body_declared is True
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "127.0.0.1",
+        "localhost:7718",
+        "127.0.0.1:80",
+        "localhost:",
+        "localhost:0",
+        "localhost:65536",
+        "localhost:١",
+        "127.0.0.1.",
+        f"127.0.0.1.:{PORT}",
+    ],
+)
+def test_host_port_mismatch_or_malformed_host_is_refused(host: str) -> None:
+    rejection = _read(host=host)
+    assert rejection is not None
+    assert rejection.status == 400
+    assert rejection.code == "host_not_allowed"
+
+
+def test_portless_host_is_allowed_only_on_port_80() -> None:
+    port80_guard = RequestGuard(port=80, csrf_token=TOKEN)
+    assert port80_guard.check(method="GET", headers=_headers(host="localhost")) is None
+    assert port80_guard.check(method="GET", headers=_headers(host="127.0.0.1")) is None
+    assert (
+        port80_guard.check(method="GET", headers=_headers(host="localhost:80")) is None
+    )
+    wrong = port80_guard.check(method="GET", headers=_headers(host="localhost:81"))
+    assert wrong is not None
+    assert wrong.status == 400
+    assert wrong.code == "host_not_allowed"
+
+
+def test_duplicate_security_headers_are_refused() -> None:
+    dup_host = _guard().authorize(
+        method="GET",
+        headers=_RepeatedHeaders(
+            {"host": f"localhost:{PORT}"},
+            {"host": [f"localhost:{PORT}", f"localhost:{PORT}"]},
+        ),
+    )
+    assert isinstance(dup_host, Rejection)
+    assert dup_host.status == 400
+    assert dup_host.code == "host_not_allowed"
+
+    dup_origin = _guard().authorize(
+        method="GET",
+        headers=_RepeatedHeaders(
+            {"host": f"localhost:{PORT}", "origin": f"http://localhost:{PORT}"},
+            {"origin": [f"http://localhost:{PORT}", "http://evil.example"]},
+        ),
+    )
+    assert isinstance(dup_origin, Rejection)
+    assert dup_origin.status == 403
+    assert dup_origin.code == "origin_not_allowed"
+
+    dup_csrf = _guard().authorize(
+        method="POST",
+        headers=_RepeatedHeaders(
+            _valid_write(),
+            {CSRF_HEADER: [TOKEN, TOKEN]},
+        ),
+    )
+    assert isinstance(dup_csrf, Rejection)
+    assert dup_csrf.status == 403
+    assert dup_csrf.code == "csrf_rejected"
+
+    dup_ct = _guard().authorize(
+        method="POST",
+        headers=_RepeatedHeaders(
+            _valid_write(),
+            {"content-type": [JSON_CONTENT_TYPE, "text/plain"]},
+        ),
+    )
+    assert isinstance(dup_ct, Rejection)
+    assert dup_ct.status == 415
+    assert dup_ct.code == "content_type_not_allowed"
+
+    dup_ct_get = _guard().authorize(
+        method="GET",
+        headers=_RepeatedHeaders(
+            {"host": f"localhost:{PORT}", "content-type": JSON_CONTENT_TYPE},
+            {"content-type": [JSON_CONTENT_TYPE, "text/plain"]},
+        ),
+    )
+    assert isinstance(dup_ct_get, Rejection)
+    assert dup_ct_get.status == 415
+    assert dup_ct_get.code == "content_type_not_allowed"
+
+    # Mixed-case duplicate keys in a plain mapping are caught too.
+    mixed_hosts = _guard().authorize(
+        method="GET",
+        headers={"Host": f"localhost:{PORT}", "host": "evil.example"},
+    )
+    assert isinstance(mixed_hosts, Rejection)
+    assert mixed_hosts.status == 400
+    assert mixed_hosts.code == "host_not_allowed"

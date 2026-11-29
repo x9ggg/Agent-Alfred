@@ -99,7 +99,11 @@ export function traceExport(root, runId, csrf, memory) {
     }
     document.body.append(frame,form);form.submit();form.remove();
     // Keep the native target alive across page navigation; it contains no ZIP buffer.
-    frame.onload=()=>frame.remove();
+    // Attachment downloads do not trigger iframe load, so fall back to a timer cleanup.
+    let frameTimer=0;
+    const cleanup=()=>{clearTimeout(frameTimer);frame.remove();};
+    frameTimer=window.setTimeout(cleanup,60_000);
+    frame.onload=cleanup;
     task.download_token=null;downloading=true;download.hidden=true;
     status.textContent='已请求原生下载；文件保存结果由浏览器确认。';void poll();
   };

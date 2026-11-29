@@ -35,8 +35,6 @@ export function recordingLabel(run) {
 }
 /** @param {Wire} run */
 export function runFields(run) {
-  const decoded = node("textarea");
-  decoded.innerHTML = run.purpose || "";
   const purpose = /** @type {Record<string,string>} */ ({
     chat: "普通聊天（chat）",
     aggregation: "手动聚合（aggregation）",
@@ -45,7 +43,7 @@ export function runFields(run) {
   });
   const fields = [
     ["Run ID", run.run_id],
-    ["用途", purpose[run.purpose] || decoded.value + "（未知用途）"],
+    ["用途", purpose[run.purpose] || `${run.purpose || ""}（未知用途）`],
     ["所属分组", run.filter === "chat" ? "会话运行" : "系统运行"],
     ["来源", run.gateway ?? "未知"],
     ["入口", run.entry_surface_id ?? "未知"],

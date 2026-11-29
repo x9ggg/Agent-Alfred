@@ -306,14 +306,22 @@ export function accountingPage(root, csrf) {
         }
         const verify = node('button','核验原操作当前结果');
         verify.dataset.currentRead='';
+        /** @param {HTMLElement} output */
+        const showVerification = (output) => {
+          const existing = item.querySelector('section[aria-label="当前核验"]');
+          if (existing) existing.replaceWith(output);
+          else item.append(output);
+        };
         verify.onclick = async () => {if (!alive || !online || currentRun !== id) return;
           const verificationGeneration = detailGeneration;
           try {const r = await fetchData('/api/tools/verification?' + new URLSearchParams(base));
           if (!alive || !online || verificationGeneration !== detailGeneration || currentRun !== id) return;
-          if(!r.ok){item.append(node('p','当前核验读取失败：'+(r.value.error?.code||r.value.code||'读取失败')));return;}
-          const v = r.value; const output = node('section');output.setAttribute('aria-label','当前核验');output.append(node('h4','当前核验（独立当前读数）'),node('p',`状态 ${LABEL[v.state]||v.state} · 读取时刻 ${v.observed_at}`),node('p',`操作 ${v.operation_id||'未记录'} · 核验时刻 ${v.verified_at||'未记录'} · 证据来源 ${v.evidence_source||'未记录'}`));item.append(output);
+          const output = node('section');output.setAttribute('aria-label','当前核验');
+          if(!r.ok){output.append(node('p','当前核验读取失败：'+(r.value.error?.code||r.value.code||'读取失败')));showVerification(output);return;}
+          const v = r.value; output.append(node('h4','当前核验（独立当前读数）'),node('p',`状态 ${LABEL[v.state]||v.state} · 读取时刻 ${v.observed_at}`),node('p',`操作 ${v.operation_id||'未记录'} · 核验时刻 ${v.verified_at||'未记录'} · 证据来源 ${v.evidence_source||'未记录'}`));
           if (v.related_run) {const related = node('a','查看恢复 Run'); related.href='/ops?run_id='+encodeURIComponent(v.related_run); output.append(related);}
-          } catch {if (alive && verificationGeneration === detailGeneration && currentRun === id) item.append(node('p','当前核验读取失败'));}};
+          showVerification(output);
+          } catch {if (alive && verificationGeneration === detailGeneration && currentRun === id) {const output = node('section');output.setAttribute('aria-label','当前核验');output.append(node('p','当前核验读取失败'));showVerification(output);}}};
         item.append(verify); detail.append(item);
       }
       preview = node('pre'); preview.setAttribute('aria-label','历史正文当前段');
