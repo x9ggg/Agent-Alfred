@@ -249,11 +249,22 @@ class MCPBridge:
                 if isinstance(exc, TransportError)
                 else "discovery_failed",
             )
-            if row["session"] is not None and not row["session"].close():
-                row["reason"] = "cleanup_incomplete"
-        except BaseException:
             if row["session"] is not None:
-                row["session"].close()
+                if row["session"].close():
+                    if self.resources is not None:
+                        try:
+                            self.resources.closed(row["server_key"])
+                        except OSError, ValueError:
+                            row["reason"] = "cleanup_incomplete"
+                else:
+                    row["reason"] = "cleanup_incomplete"
+        except BaseException:
+            if row["session"] is not None and row["session"].close():
+                if self.resources is not None:
+                    try:
+                        self.resources.closed(row["server_key"])
+                    except OSError, ValueError:
+                        pass
             raise
 
     def fingerprint(self, value):
@@ -410,7 +421,9 @@ class MCPBridge:
                     content,
                     cost=UnknownCost(),
                     audit_data={
-                        "structuredContent": reply.get("structuredContent"),
+                        "structuredContent": self.redactor.redact_jsonable(
+                            reply.get("structuredContent")
+                        ),
                         "schema_validated": False,
                     },
                 )
@@ -429,7 +442,9 @@ class MCPBridge:
                 content,
                 cost=UnknownCost(),
                 audit_data={
-                    "structuredContent": reply.get("structuredContent"),
+                    "structuredContent": self.redactor.redact_jsonable(
+                        reply.get("structuredContent")
+                    ),
                     "schema_validated": "outputSchema" in tool,
                 },
             )
@@ -446,12 +461,27 @@ class MCPBridge:
         except BaseException:
             row.update(state="error", reason="control_interrupted")
             self.on_unavailable(row["server_key"], row["reason"])
-            row["session"].close()
+            if row["session"] is not None:
+                if row["session"].close():
+                    if self.resources is not None:
+                        try:
+                            self.resources.closed(row["server_key"])
+                        except OSError, ValueError:
+                            row["cleanup_incomplete"] = True
+                else:
+                    row["cleanup_incomplete"] = True
             raise
         row.update(state="error", reason="tool_result_unverified")
         self.on_unavailable(row["server_key"], row["reason"])
-        if not row["session"].close():
-            row["cleanup_incomplete"] = True
+        if row["session"] is not None:
+            if row["session"].close():
+                if self.resources is not None:
+                    try:
+                        self.resources.closed(row["server_key"])
+                    except OSError, ValueError:
+                        row["cleanup_incomplete"] = True
+            else:
+                row["cleanup_incomplete"] = True
         return ToolFailure(
             "execution_error",
             (TextBlock("MCP 结果无法确认，可能已执行；后续调用已停止，未自动重试。"),),
@@ -523,8 +553,15 @@ class MCPBridge:
     def clean_affected(self, affected):
         for key in affected:
             row = self.rows.get(key)
-            if row and row["session"] is not None and not row["session"].close():
-                row["cleanup_incomplete"] = True
+            if row and row["session"] is not None:
+                if row["session"].close():
+                    if self.resources is not None:
+                        try:
+                            self.resources.closed(key)
+                        except OSError, ValueError:
+                            row["cleanup_incomplete"] = True
+                else:
+                    row["cleanup_incomplete"] = True
 
     def pause(self, reason):
         self.error = reason

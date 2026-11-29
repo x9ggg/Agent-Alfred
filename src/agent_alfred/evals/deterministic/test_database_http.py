@@ -2179,3 +2179,62 @@ def test_cancel_read_ready_after_pipe_release_keeps_http_409(tmp_path, monkeypat
     monkeypatch.setattr(subprocess._PopenSelector, "select", selected)
     test_cancel_running_extract_releases_within_one_second(tmp_path)
     assert stopping.is_set() and closed.is_set()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM pragma_database_list",
+        "SELECT * FROM pragma_compile_options",
+        "SELECT * FROM pragma_function_list",
+        "SELECT * FROM dbstat",
+        "SELECT count(*) FROM pragma_database_list",
+        "WITH pragma_database_list AS (SELECT 1) SELECT * FROM pragma_database_list",
+        (
+            "WITH pragma_database_list AS (SELECT 1) "
+            "SELECT count(*) FROM pragma_database_list"
+        ),
+    ],
+)
+def test_h9_pragma_and_dbstat_rejected_over_http(tmp_path, sql):
+    dashboard = _dashboard(tmp_path)
+    try:
+        status, body, _ = _execute(dashboard, sql)
+        assert status == 400 and body["code"] == "sql_rejected", (sql, status, body)
+        ok_status, ok_body, _ = _execute(
+            dashboard, "WITH c(x) AS (SELECT 1) SELECT count(*) FROM c"
+        )
+        assert ok_status == 200 and ok_body["rows"] == [
+            [{"type": "integer", "value": "1"}]
+        ]
+    finally:
+        assert dashboard.close()
+
+
+def test_h10_execute_unexpected_exception_never_wedges_active_slot(
+    tmp_path, monkeypatch
+):
+    dashboard = _dashboard(tmp_path)
+    console = dashboard.host.database_console
+    try:
+        catalog = _catalog(dashboard)
+        query_id = _issue(dashboard)
+        monkeypatch.setattr(
+            console,
+            "_run_worker",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            console.execute(
+                query_id,
+                {
+                    "instance_id": catalog["instance_id"],
+                    "memory_revision": catalog["memory_revision"],
+                    "protection_version": catalog["protection_version"],
+                    "sql": "SELECT 1",
+                },
+            )
+        assert console._active is None
+        assert console.released() is True
+    finally:
+        assert dashboard.close()

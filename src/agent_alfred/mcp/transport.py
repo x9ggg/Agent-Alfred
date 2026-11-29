@@ -57,6 +57,7 @@ class Session:
         self.redactor = redactor
         self.condition = threading.Condition()
         self.write_lock = threading.Lock()
+        self.request_lock = threading.Lock()
         self.process = None
         self.spawn_failed = False
         self.reader = None
@@ -110,7 +111,10 @@ class Session:
             while streams:
                 ready, _, _ = select.select(list(streams), [], [], 0.05)
                 for fd in ready:
-                    raw = os.read(fd, 65536)
+                    try:
+                        raw = os.read(fd, 65536)
+                    except BlockingIOError:
+                        continue
                     if not raw:
                         if streams.pop(fd) == "stdout":
                             raise ValueError("stdout_eof")
@@ -259,41 +263,70 @@ class Session:
         )
 
     def request(self, method, params, deadline, monotonic=time.monotonic):
-        with self.condition:
-            self.next_id += 1
-            identity = self.next_id
-            self.pending, self.response = identity, None
-        sent = 0
+        while True:
+            left = deadline - monotonic()
+            if left <= 0:
+                raise TransportError("deadline")
+            if self.request_lock.acquire(timeout=min(left, 0.05)):
+                break
         try:
-            sent = self.send(
-                {"jsonrpc": "2.0", "id": identity, "method": method, "params": params},
-                deadline,
-                monotonic,
-            )
+            if deadline - monotonic() <= 0:
+                raise TransportError("deadline")
             with self.condition:
-                while self.response is None:
-                    if self.error:
-                        raise TransportError(self.error, sent)
-                    left = deadline - monotonic()
-                    if left <= 0:
-                        raise TransportError("deadline", sent)
-                    self.condition.wait(min(left, 0.05))
-                self.last_response_bytes = self.response_bytes
-                return self.response
-        except TransportError as exc:
-            if method == "tools/call" and (sent or exc.sent):
-                try:
-                    self.notify(
-                        "notifications/cancelled",
-                        {"requestId": identity},
-                        time.monotonic() + 0.1,
+                self.next_id += 1
+                identity = self.next_id
+                self.pending, self.response = identity, None
+            payload = {
+                "jsonrpc": "2.0",
+                "id": identity,
+                "method": method,
+                "params": params,
+            }
+            frame_len = 0
+            sent = 0
+            written_complete = False
+            try:
+                frame_len = (
+                    len(
+                        json.dumps(
+                            payload,
+                            ensure_ascii=False,
+                            allow_nan=False,
+                            separators=(",", ":"),
+                        ).encode()
                     )
-                except TransportError:
-                    pass
-            raise
+                    + 1
+                )
+                sent = self.send(payload, deadline, monotonic)
+                written_complete = sent == frame_len
+                with self.condition:
+                    while self.response is None:
+                        if self.error:
+                            raise TransportError(self.error, sent)
+                        left = deadline - monotonic()
+                        if left <= 0:
+                            raise TransportError("deadline", sent)
+                        self.condition.wait(min(left, 0.05))
+                    self.last_response_bytes = self.response_bytes
+                    return self.response
+            except TransportError as exc:
+                if method == "tools/call" and (
+                    written_complete or (frame_len > 0 and exc.sent == frame_len)
+                ):
+                    try:
+                        self.notify(
+                            "notifications/cancelled",
+                            {"requestId": identity},
+                            time.monotonic() + 0.1,
+                        )
+                    except TransportError:
+                        pass
+                raise
+            finally:
+                with self.condition:
+                    self.pending, self.response = None, None
         finally:
-            with self.condition:
-                self.pending, self.response = None, None
+            self.request_lock.release()
 
     def _group_alive(self):
         self.process.poll()

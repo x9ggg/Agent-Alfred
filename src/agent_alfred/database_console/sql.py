@@ -67,7 +67,19 @@ _HIDDEN_COLUMNS = frozenset({"rowid", "oid", "_rowid_"})
 _SCHEMA_TABLES = frozenset(
     {"sqlite_schema", "sqlite_master", "sqlite_temp_master", "sqlite_temp_schema"}
 )
-_DENIED_TABLES = frozenset({"json_each", "json_tree", "pragma_table_info"})
+_DENIED_TABLES = frozenset(
+    {
+        "json_each",
+        "json_tree",
+        "pragma_table_info",
+        "dbstat",
+        "generate_series",
+        "bytecode",
+        "tables_used",
+        "completion",
+    }
+)
+_FORBIDDEN_TABLE_PREFIXES = ("sqlite_", "pragma_")
 
 _STRING = 1
 _IDENT = 2
@@ -434,7 +446,67 @@ def _reject_schema_qualification(tokens: list[tuple[int, str]]) -> None:
         i += 1
 
 
-def inspect_sql(sql: str) -> None:
+def _is_denied_table(table: str) -> bool:
+    return (
+        table in _SCHEMA_TABLES
+        or table in _DENIED_TABLES
+        or table.startswith(_FORBIDDEN_TABLE_PREFIXES)
+    )
+
+
+def _cte_names(tokens: list[tuple[int, str]]) -> frozenset[str]:
+    names: set[str] = set()
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if tokens[i][0] == _OTHER and tokens[i][1].lower() == "with":
+            j = i + 1
+            if (
+                j < n
+                and tokens[j][0] == _OTHER
+                and tokens[j][1].lower() == "recursive"
+            ):
+                j += 1
+            while j < n:
+                if tokens[j][0] not in (_IDENT, _OTHER):
+                    break
+                name = _bare_name(tokens[j])
+                if name is None:
+                    break
+                k = j + 1
+                if k < n and tokens[k] == (_OTHER, "("):
+                    k = _matching_paren(tokens, k) + 1
+                if (
+                    k >= n
+                    or tokens[k][0] != _OTHER
+                    or tokens[k][1].lower() != "as"
+                ):
+                    break
+                k += 1
+                if k < n and tokens[k][0] == _OTHER and tokens[k][1].lower() == "not":
+                    k += 1
+                if (
+                    k < n
+                    and tokens[k][0] == _OTHER
+                    and tokens[k][1].lower() == "materialized"
+                ):
+                    k += 1
+                if k >= n or tokens[k] != (_OTHER, "("):
+                    break
+                close = _matching_paren(tokens, k)
+                names.add(name)
+                names.update(_cte_names(tokens[k + 1 : close]))
+                k = close + 1
+                if k < n and tokens[k] == (_OTHER, ","):
+                    j = k + 1
+                    continue
+                i = k - 1
+                break
+        i += 1
+    return frozenset(names)
+
+
+def _inspect_and_ctes(sql: str) -> frozenset[str]:
     if not isinstance(sql, str) or "\0" in sql:
         raise ConsoleError("invalid_request")
     encoded = sql.encode("utf-8")
@@ -473,12 +545,21 @@ def inspect_sql(sql: str) -> None:
             raise ConsoleError("sql_rejected")
     _reject_schema_qualification(tokens)
     _check_calls(tokens)
+    cte_names = _cte_names(tokens)
+    if any(_is_denied_table(name) for name in cte_names):
+        raise ConsoleError("sql_rejected")
+    return cte_names
+
+
+def inspect_sql(sql: str) -> None:
+    _inspect_and_ctes(sql)
 
 
 class SqlGuard:
-    def __init__(self) -> None:
+    def __init__(self, cte_names: frozenset[str] = frozenset()) -> None:
         self.tables: set[str] = set()
         self.denied = False
+        self._cte_names = frozenset(name.lower() for name in cte_names)
 
     def __call__(
         self,
@@ -493,33 +574,34 @@ class SqlGuard:
         if action == sqlite3.SQLITE_READ:
             table = (arg1 or "").lower()
             column = (arg2 or "").lower()
-            database = (db or "main").lower()
-            if database not in {"main", ""}:
+            database = None if db is None else db.lower()
+            if database not in (None, "main"):
                 self.denied = True
                 return sqlite3.SQLITE_DENY
-            if table in _SCHEMA_TABLES or table in _DENIED_TABLES:
+            if _is_denied_table(table):
                 self.denied = True
                 return sqlite3.SQLITE_DENY
             if table in OBJECT_BY_NAME:
                 spec = OBJECT_BY_NAME[table]
-                if column in _HIDDEN_COLUMNS or (
-                    column and column not in spec.column_names
-                ):
+                if column in _HIDDEN_COLUMNS:
                     self.denied = True
                     return sqlite3.SQLITE_DENY
-                self.tables.add(table)
-                return sqlite3.SQLITE_OK
-            # CTE or empty FROM; unknown production names are denied.
-            if (
-                table
-                and table not in OBJECT_BY_NAME
-                and not re.fullmatch(r"[a-z_][a-z0-9_]*", table)
-            ):
+                if (database == "main" and column in spec.column_names) or (
+                    database is None and column == ""
+                ):
+                    self.tables.add(table)
+                    return sqlite3.SQLITE_OK
                 self.denied = True
                 return sqlite3.SQLITE_DENY
-            if table in OBJECT_BY_NAME:
-                self.tables.add(table)
-            return sqlite3.SQLITE_OK
+            if (
+                database is None
+                and column == ""
+                and table in self._cte_names
+                and not _is_denied_table(table)
+            ):
+                return sqlite3.SQLITE_OK
+            self.denied = True
+            return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_FUNCTION:
             name = (arg2 or arg1 or "").lower()
             if name not in ALLOWED_FUNCTIONS:
@@ -531,8 +613,8 @@ class SqlGuard:
 
 
 def referenced_objects(conn: sqlite3.Connection, sql: str) -> tuple[str, ...]:
-    inspect_sql(sql)
-    guard = SqlGuard()
+    cte_names = _inspect_and_ctes(sql)
+    guard = SqlGuard(cte_names=cte_names)
     conn.set_authorizer(guard)
     try:
         # EXPLAIN prepares the real statement and invokes SQLite's authorizer,

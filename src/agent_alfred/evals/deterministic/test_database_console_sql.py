@@ -443,3 +443,341 @@ def test_packaged_worker_entry_executes_select(tmp_path):
     body = json.loads(ran.stdout)
     assert body["rows"][0][0]["value"] == "1"
     assert "error" not in body
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM pragma_database_list",
+        "SELECT * FROM pragma_compile_options",
+        "SELECT * FROM pragma_function_list",
+        "SELECT * FROM dbstat",
+        "SELECT count(*) FROM pragma_database_list",
+        "SELECT count(*) FROM pragma_compile_options",
+        "SELECT count(*) FROM pragma_function_list",
+        "SELECT count(*) FROM dbstat",
+        "WITH pragma_database_list AS (SELECT 1) SELECT * FROM pragma_database_list",
+        (
+            "WITH pragma_database_list AS (SELECT 1) "
+            "SELECT count(*) FROM pragma_database_list"
+        ),
+        (
+            "SELECT (WITH pragma_database_list AS (SELECT 1) SELECT 1), "
+            "(SELECT count(*) FROM pragma_database_list)"
+        ),
+        (
+            "SELECT (WITH dbstat AS (SELECT 1) SELECT 1), "
+            "(SELECT count(*) FROM dbstat)"
+        ),
+        "WITH sqlite_schema AS (SELECT 1) SELECT * FROM sqlite_schema",
+    ],
+)
+def test_h9_pragma_dbstat_and_cte_shadowing_rejected(sql):
+    from agent_alfred.database_console.cursor import DATASET_URI, query
+
+    conn = open_dataset(DATASET_URI)
+    try:
+        with pytest.raises(ConsoleError) as caught:
+            referenced_objects(conn, sql)
+        assert caught.value.code == "sql_rejected"
+        with pytest.raises(ConsoleError) as cursor_caught:
+            with query(sql):
+                pass
+        assert cursor_caught.value.code == "sql_rejected"
+    finally:
+        conn.close()
+
+
+def test_h9_sql_guard_enforces_exact_db_and_cte_contract():
+    import sqlite3
+
+    from agent_alfred.database_console.sql import SqlGuard
+
+    guard = SqlGuard(cte_names=frozenset({"my_cte", "pragma_database_list"}))
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "session_id", "main", None)
+        == sqlite3.SQLITE_OK
+    )
+    assert "diag_sessions" in guard.tables
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "", None, None)
+        == sqlite3.SQLITE_OK
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "session_id", None, None)
+        == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "rowid", "main", None)
+        == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "session_id", "temp", None)
+        == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "diag_sessions", "session_id", "", None)
+        == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "my_cte", "", None, None) == sqlite3.SQLITE_OK
+    )
+    assert "my_cte" not in guard.tables
+    assert (
+        guard(sqlite3.SQLITE_READ, "my_cte", "x", None, None) == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "undeclared_cte", "", None, None)
+        == sqlite3.SQLITE_DENY
+    )
+    assert (
+        guard(sqlite3.SQLITE_READ, "pragma_database_list", "", None, None)
+        == sqlite3.SQLITE_DENY
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH c(x) AS (SELECT 1) SELECT count(*) FROM c",
+        "SELECT * FROM (WITH c(x) AS (SELECT 1) SELECT count(*) FROM c)",
+        "WITH a AS (SELECT 1), b AS (SELECT count(*) FROM a) SELECT count(*) FROM b",
+    ],
+)
+def test_h9_legitimate_ctes_succeed_in_discovery_and_cursor(sql):
+    from agent_alfred.database_console.cursor import DATASET_URI, query
+
+    conn = open_dataset(DATASET_URI)
+    try:
+        assert referenced_objects(conn, sql) == ()
+        with query(sql) as cursor:
+            assert cursor.fetchone() == (1,)
+            assert cursor.fetchone() is None
+    finally:
+        conn.close()
+
+
+def test_h11_ctypes_api_caching_progress_deadline_and_guards(monkeypatch):
+    import sqlite3
+    import time
+
+    from agent_alfred.database_console import cursor as cursor_mod
+    from agent_alfred.database_console import sqlite_limits
+
+    assert cursor_mod._api() is cursor_mod._api()
+    assert sqlite_limits._hard_heap_limit64() is sqlite_limits._hard_heap_limit64()
+
+    conn = open_dataset(cursor_mod.DATASET_URI)
+    try:
+        with pytest.raises(ConsoleError) as caught:
+            with cursor_mod.query(
+                "WITH d(x) AS (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) "
+                "SELECT count(*) FROM d a, d b, d c, d e, d f, d g",
+                deadline=time.monotonic() + 0.01,
+            ) as cur:
+                cur.fetchone()
+        assert caught.value.code == "query_timeout"
+    finally:
+        conn.close()
+
+    class FakeLib:
+        def __init__(self, *, col_name=b"c", errcode=0, text_ptr=0, size=0):
+            self._col_name = col_name
+            self._errcode = errcode
+            self._text_ptr = text_ptr
+            self._size = size
+
+        def sqlite3_column_count(self, _stmt):
+            return 1
+
+        def sqlite3_column_name(self, _stmt, _idx):
+            return self._col_name
+
+        def sqlite3_errcode(self, _db):
+            return self._errcode
+
+        def sqlite3_column_type(self, _stmt, _idx):
+            return 3
+
+        def sqlite3_column_text(self, _stmt, _idx):
+            return self._text_ptr
+
+        def sqlite3_column_bytes(self, _stmt, _idx):
+            return self._size
+
+    with pytest.raises(ConsoleError) as nomem:
+        cursor_mod.Cursor(
+            FakeLib(col_name=None, errcode=sqlite3.SQLITE_NOMEM), 1, 1
+        )
+    assert nomem.value.code == "resource_limit"
+
+    with pytest.raises(ConsoleError) as col_err:
+        cursor_mod.Cursor(FakeLib(col_name=None, errcode=1), 1, 1)
+    assert col_err.value.code == "sql_error"
+
+    cur = cursor_mod.Cursor(FakeLib(text_ptr=None, size=5, errcode=0), 1, 1)
+    with pytest.raises(ConsoleError) as null_ptr:
+        cur._value(0)
+    assert null_ptr.value.code == "sql_error"
+
+
+def test_m14_encode_rows_is_linear_and_exact_across_digit_boundaries(monkeypatch):
+    from agent_alfred.database_console import encode as encode_mod
+
+    calls = 0
+    real_dump = encode_mod.dump
+
+    def counting_dump(payload):
+        nonlocal calls
+        calls += 1
+        return real_dump(payload)
+
+    monkeypatch.setattr(encode_mod, "dump", counting_dump)
+    envelope = {"read_at": "2026-09-16T00:00:00Z", "objects": ["diag_sessions"]}
+    for count in (9, 10, 99, 100, 999, 1000):
+        calls = 0
+        payload = encode_mod.encode_rows(
+            envelope,
+            ["id", "txt"],
+            ((i, f"测-{i}") for i in range(count)),
+        )
+        assert payload["returned_rows"] == count
+        assert payload["truncated"] is False
+        assert calls <= 3, f"expected O(1) full envelope dumps, saw {calls}"
+
+
+def test_h10_and_c2_sibling_diagnostic_projection_cleanup_port_and_reap(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from agent_alfred import schema
+    from agent_alfred.clock import FakeClock
+    from agent_alfred.database_console.service import (
+        DIAGNOSTIC_TARGET,
+        ConsoleCleanupPort,
+        DatabaseConsole,
+        DiagnosticProjection,
+        QueryRecord,
+    )
+    from agent_alfred.redact import Redactor
+
+    conn = sqlite3.connect(":memory:")
+    schema.migrate(conn)
+    try:
+        proj = DiagnosticProjection()
+        assert proj.reconciliation_targets(conn, memories=(), isolated=()) == (
+            DIAGNOSTIC_TARGET,
+        )
+        first = proj.invalidate(
+            conn, memories=(("semantic", "m1"),), isolated=("g1",)
+        )
+        second = proj.invalidate(
+            conn, memories=(("semantic", "m1"),), isolated=("g1",)
+        )
+        assert first == (DIAGNOSTIC_TARGET,)
+        assert second == ()
+        keys = [
+            row[0]
+            for row in conn.execute("SELECT signature FROM memory_mirror_invalidations")
+        ]
+        assert len(keys) == 1 and keys[0].startswith(f"{DIAGNOSTIC_TARGET}:")
+    finally:
+        conn.close()
+
+    console = DatabaseConsole(
+        instance_id="inst",
+        state=SimpleNamespace(path=tmp_path),
+        redactor=Redactor(()),
+        memory_revision=lambda: 0,
+        clock=FakeClock(),
+    )
+    port = ConsoleCleanupPort(console)
+    assert port.verify(DIAGNOSTIC_TARGET, 1) is True
+    port.rebuild(DIAGNOSTIC_TARGET, 1)
+    with pytest.raises(ValueError, match="cleanup_port_unavailable"):
+        port.verify("other-target", 1)
+    with pytest.raises(ValueError, match="cleanup_port_unavailable"):
+        port.rebuild("other-target", 1)
+
+    # _reap closes all remaining pipes even if stdin.close() fails
+    closed_pipes = []
+
+    class Pipe:
+        def __init__(self, name, fail=False):
+            self.name = name
+            self.fail = fail
+            self.closed = False
+
+        def close(self):
+            closed_pipes.append(self.name)
+            self.closed = True
+            if self.fail:
+                raise OSError("stdin close failed")
+
+    fake_proc = SimpleNamespace(
+        pid=999999,
+        stdin=Pipe("stdin", fail=True),
+        stdout=Pipe("stdout"),
+        stderr=Pipe("stderr"),
+        poll=lambda: 0,
+    )
+    rec = QueryRecord(
+        query_id="q1",
+        created=0.0,
+        expires=60.0,
+        instance_id="inst",
+        used=True,
+        status="running",
+        cleanup="pending",
+        process=fake_proc,
+        owner=fake_proc,
+    )
+    console._records["q1"] = rec
+    console._reap(rec, fake_proc, "completed")
+    assert closed_pipes == ["stdin", "stdout", "stderr"]
+    assert rec.cleanup == "failed"
+    assert console._cleanup_failed is True
+
+    # _kill handles ProcessLookupError by falling through to wait -> _reap
+    waited = []
+    console2 = DatabaseConsole(
+        instance_id="inst",
+        state=SimpleNamespace(path=tmp_path),
+        redactor=Redactor(()),
+        memory_revision=lambda: 0,
+        clock=FakeClock(),
+    )
+    polls = iter([None, 0])
+
+    class ExitedProc:
+        pid = 999998
+        stdin = Pipe("in")
+        stdout = Pipe("out")
+        stderr = Pipe("err")
+
+        def poll(self):
+            return next(polls, 0)
+
+        def wait(self, timeout=None):
+            waited.append(timeout)
+            return 0
+
+    proc2 = ExitedProc()
+    rec2 = QueryRecord(
+        query_id="q2",
+        created=0.0,
+        expires=60.0,
+        instance_id="inst",
+        used=True,
+        status="running",
+        cleanup="pending",
+        process=proc2,
+        owner=proc2,
+    )
+    console2._records["q2"] = rec2
+    console2._active = "q2"
+    console2._kill(rec2, proc2, reason="query_cancelled")
+    assert waited
+    assert rec2.cleanup == "released"
+    assert console2._active is None
+    assert console2._cleanup_failed is False

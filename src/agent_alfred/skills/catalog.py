@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}\Z")
+MAX_SKILL_FILE_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ class SkillMeta:
 
 def parse_skill(text):
     match = re.match(
-        r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n", text, re.DOTALL
+        r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.DOTALL
     )
     if match is None:
         raise ValueError("skill_frontmatter_missing")
@@ -32,8 +33,13 @@ def parse_skill(text):
         value = value.strip()
         if value.startswith('"'):
             value = json.loads(value)
-        elif value.startswith("'") and value.endswith("'"):
-            value = value[1:-1].replace("''", "'")
+        elif value.startswith("'"):
+            if len(value) < 2 or not value.endswith("'"):
+                raise ValueError("invalid_skill_frontmatter")
+            inner = value[1:-1]
+            if "'" in inner.replace("''", ""):
+                raise ValueError("invalid_skill_frontmatter")
+            value = inner.replace("''", "'")
         fields[key.strip()] = value
     if not isinstance(fields.get("name"), str) or not NAME.fullmatch(fields["name"]):
         raise ValueError("invalid_skill_name")
@@ -43,6 +49,14 @@ def parse_skill(text):
     ):
         raise ValueError("invalid_skill_description")
     return fields["name"], fields["description"], text[match.end() :]
+
+
+def _read_bounded_bytes(path, limit=MAX_SKILL_FILE_BYTES):
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("skill_file_too_large")
+    return data
 
 
 def read_directory(root, source, excluded=(), checkpoint=None):
@@ -65,7 +79,7 @@ def read_directory(root, source, excluded=(), checkpoint=None):
                 break
             if parent.is_symlink():
                 raise ValueError("skill_symlink_not_supported")
-        text = path.read_bytes().decode("utf-8")
+        text = _read_bounded_bytes(path).decode("utf-8")
         if checkpoint is not None:
             checkpoint()
         name, description, body = parse_skill(text)

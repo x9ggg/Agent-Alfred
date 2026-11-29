@@ -398,3 +398,72 @@ def test_explicit_persona_override_refuses_hidden_managed_write(tmp_path):
         assert not (tmp_path / "state" / "persona" / "persona.md").exists()
     finally:
         host.close()
+
+
+def test_h16_file_read_cap_and_tool_schema_max_length_bounds(tmp_path):
+    import sqlite3
+    import threading
+
+    import pytest
+
+    from agent_alfred import schema
+    from agent_alfred.clock import FakeClock
+    from agent_alfred.managed_state import ManagedStateDirectory
+    from agent_alfred.runtime.recording import RecordingStore
+    from agent_alfred.settings import Settings
+    from agent_alfred.tools import ToolContext, ToolRegistry
+    from agent_alfred.tools.files import MAX_READ_BYTES, FileTools
+    from agent_alfred.tools.persona import PersonaTools
+    from agent_alfred.tools.skills import SkillTools
+
+    conn = sqlite3.connect(":memory:")
+    schema.migrate(conn)
+    store = RecordingStore(conn, threading.Lock())
+    clock = FakeClock()
+    state = ManagedStateDirectory.acquire(tmp_path / "state")
+    files = FileTools(store, state, clock)
+    skills = SkillTools(files, builtin=tmp_path / "builtin")
+    persona = PersonaTools(files, Settings())
+    registry = ToolRegistry(
+        (*files.declarations(), *skills.declarations(), *persona.declarations()),
+        clock=clock,
+    )
+    try:
+        oversized = tmp_path / "state" / "outbox" / "huge.md"
+        oversized.parent.mkdir(parents=True, exist_ok=True)
+        oversized.write_bytes(b"a" * (MAX_READ_BYTES + 1))
+        with pytest.raises(ValueError, match="file_too_large"):
+            files.read_file("outbox/huge.md")
+
+        for tool_name, bad_args in (
+            (
+                "create_skill",
+                {"name": "ok", "description": "d" * 2001, "body": "body"},
+            ),
+            (
+                "create_skill",
+                {"name": "ok", "description": "desc", "body": "b" * 8001},
+            ),
+            (
+                "update_persona",
+                {"content": "c" * 65537, "expected_version": "v"},
+            ),
+            (
+                "draft_message",
+                {"recipient": "r" * 513, "body": "hello"},
+            ),
+            (
+                "draft_message",
+                {"body": "b" * 65537},
+            ),
+        ):
+            res = registry.execute(
+                ToolCallBlock("c", tool_name, bad_args),
+                ToolContext("r", 0, "c", "cli", 30),
+            )
+            assert res.block.is_error
+            assert '"code":"invalid_input"' in res.block.content[0].text
+    finally:
+        files.close()
+        state.close()
+        conn.close()

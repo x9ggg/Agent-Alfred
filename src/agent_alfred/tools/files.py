@@ -13,6 +13,8 @@ from agent_alfred.resource_rollback import ResumableRollback, RollbackSlot
 from agent_alfred.tools import Tool, ToolFailure, ToolSuccess
 from agent_alfred.tools.calendar import object_schema, string_schema
 
+MAX_READ_BYTES = 4 * 1024 * 1024
+
 
 def digest(content):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -114,8 +116,12 @@ class FileTools:
             except FileNotFoundError:
                 return None
             chunks = []
+            total = 0
             while chunk := os.read(file.fd, 65536):
                 self.checkpoint()
+                total += len(chunk)
+                if total > MAX_READ_BYTES:
+                    raise ValueError("file_too_large")
                 chunks.append(chunk)
             return b"".join(chunks).decode("utf-8")
 
@@ -229,7 +235,11 @@ class FileTools:
                 "draft_message",
                 "Create a local Markdown draft; never send it.",
                 object_schema(
-                    {key: string_schema() for key in ("recipient", "subject", "body")},
+                    {
+                        "recipient": {**string_schema(), "maxLength": 512},
+                        "subject": {**string_schema(), "maxLength": 512},
+                        "body": {**string_schema(), "maxLength": 65536},
+                    },
                     ("body",),
                 ),
                 self.draft,

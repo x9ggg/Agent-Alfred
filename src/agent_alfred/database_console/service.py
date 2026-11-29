@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -342,33 +343,64 @@ class DatabaseConsole:
             payload = self._run_worker(
                 record, sql, deadline, current_memory, current_protection
             )
+            if (
+                self.current_memory_revision() != current_memory
+                or self.protection_version() != current_protection
+            ):
+                raise ConsoleError("data_invalidated")
+            payload = {
+                **payload,
+                "query_id": query_id,
+                "instance_id": self.instance_id,
+                "memory_revision": current_memory,
+                "protection_version": current_protection,
+            }
+            if len(dump(payload)) > RESULT_JSON_LIMIT:
+                raise ConsoleError("result_too_large")
+            if self._clock.monotonic() >= deadline:
+                raise ConsoleError("query_timeout")
         except ConsoleError as exc:
-            alive = record.process is not None and record.process.poll() is None
-            if record.cleanup != "failed" and not alive:
+            with self._lock:
+                proc = record.process
+                cleanup = record.cleanup
+            alive = proc is not None and proc.poll() is None
+            if cleanup != "failed" and not alive:
                 self._finish(record, exc.code)
+            with self._lock:
+                cleanup = record.cleanup
             raise ConsoleError(
-                "cleanup_failed" if record.cleanup == "failed" else exc.code,
+                "cleanup_failed" if cleanup == "failed" else exc.code,
                 query_id=query_id,
             ) from None
-        if (
-            self.current_memory_revision() != current_memory
-            or self.protection_version() != current_protection
-        ):
-            self._finish(record, "data_invalidated")
-            raise ConsoleError("data_invalidated", query_id=query_id)
-        payload = {
-            **payload,
-            "query_id": query_id,
-            "instance_id": self.instance_id,
-            "memory_revision": current_memory,
-            "protection_version": current_protection,
-        }
-        if len(dump(payload)) > RESULT_JSON_LIMIT:
-            self._finish(record, "result_too_large")
-            raise ConsoleError("result_too_large", query_id=query_id)
-        if self._clock.monotonic() >= deadline:
-            self._finish(record, "query_timeout")
-            raise ConsoleError("query_timeout", query_id=query_id)
+        except BaseException:
+            with self._lock:
+                proc = record.process
+            if proc is not None and proc.poll() is None:
+                self._kill(record, proc, reason="database_unavailable")
+            with self._lock:
+                if record.response_owner == threading.get_ident():
+                    record.response_owner = None
+                proc = record.process
+                cleanup = record.cleanup
+                alive = proc is not None and proc.poll() is None
+                if alive and cleanup != "failed":
+                    self._cleanup_failed = True
+                    self._admission = False
+                    record.cleanup = "failed"
+                    record.status = "failed"
+                    record.error = "cleanup_failed"
+                    cleanup = "failed"
+                if (
+                    self._active == query_id
+                    and record.process is None
+                    and record.owner is None
+                    and record.response_owner is None
+                ):
+                    self._active = None
+                self._cv.notify_all()
+            if cleanup != "failed" and not alive:
+                self._finish(record, "database_unavailable")
+            raise
         self._finish(record, None, payload)
         return 200, payload
 
@@ -453,15 +485,33 @@ class DatabaseConsole:
             pending.update(lease.query_id for lease in self._sends.values())
         self._abort_sends()
         for record in records:
-            if record.query_id in pending and record.status == "completed":
-                with self._lock:
+            should_kill = False
+            proc = None
+            with self._lock:
+                if record.query_id in pending and record.status == "completed":
                     record.status = "invalidated"
                     record.error = reason
                     record.terminal_at = now
-                    record.cleanup = "released"
-            active_status = record.status in {"running", "prepared", "stopping"}
-            if active_status or record.query_id == active or record.process is not None:
-                self._kill(record, record.process, reason=reason)
+                    if (
+                        record.response_owner is None
+                        and record.process is None
+                        and record.owner is None
+                        and record.cleanup != "failed"
+                    ):
+                        record.cleanup = "released"
+                    elif record.cleanup != "failed":
+                        record.cleanup = "pending"
+                    self._cv.notify_all()
+                active_status = record.status in {"running", "prepared", "stopping"}
+                if (
+                    active_status
+                    or record.query_id == active
+                    or record.process is not None
+                ):
+                    should_kill = True
+                    proc = record.process
+            if should_kill:
+                self._kill(record, proc, reason=reason)
         self._publish_protection()
 
     def invalidate_and_wait(self) -> None:
@@ -482,6 +532,7 @@ class DatabaseConsole:
                         record.cleanup = "failed"
                         record.status = "failed"
                         record.error = "cleanup_failed"
+                self._cv.notify_all()
 
     def shutdown(self) -> bool:
         with self._lock:
@@ -674,36 +725,72 @@ class DatabaseConsole:
         except subprocess.TimeoutExpired:
             self._kill(record, process, reason="query_timeout")
             raise ConsoleError("query_timeout") from None
-        except OSError, ValueError:
+        except (OSError, ValueError) as exc:
             # A concurrent stop can close a pipe after communicate selected its
             # fd. Preserve the recorded cancellation, not an incidental EBADF.
             with self._lock:
-                stopped = record.error if record.stop.is_set() else None
-            if stopped not in {
-                "query_cancelled", "query_timeout", "data_invalidated", "cleanup_failed"
+                stop_set = record.stop.is_set()
+                stopped = record.error if stop_set else None
+            if stopped in {
+                "database_busy",
+                "query_cancelled",
+                "query_timeout",
+                "data_invalidated",
+                "cleanup_failed",
             }:
-                raise
-            self._reap(record, process, stopped)
-            raise ConsoleError(stopped) from None
+                if stopped != "cleanup_failed" and process.poll() is None:
+                    self._kill(record, process, reason=stopped)
+                else:
+                    self._reap(record, process, stopped)
+                raise ConsoleError(stopped) from None
+            if stop_set:
+                reason = stopped or "query_cancelled"
+                if process.poll() is None:
+                    self._kill(record, process, reason=reason)
+                else:
+                    self._reap(record, process, reason)
+                raise ConsoleError(reason) from None
+            if isinstance(exc, BrokenPipeError):
+                if process.poll() is None:
+                    try:
+                        process.wait(
+                            timeout=max(0.0, deadline - self._clock.monotonic())
+                        )
+                    except subprocess.TimeoutExpired:
+                        self._kill(record, process, reason="sql_error")
+                        raise ConsoleError("sql_error") from None
+                self._reap(record, process, "failed")
+                raise ConsoleError("sql_error") from None
+            if process.poll() is None:
+                self._kill(record, process, reason="database_unavailable")
+            else:
+                self._reap(record, process, "failed")
+            raise ConsoleError("database_unavailable") from None
         with self._lock:
             stopped = record.error
             status = record.status
+            stop_set = record.stop.is_set()
         if stopped in {
             "database_busy",
             "query_cancelled",
             "data_invalidated",
             "query_timeout",
+            "cleanup_failed",
         }:
             self._reap(record, process, stopped)
             raise ConsoleError(stopped)
         if status in {"cancelled", "timed_out", "invalidated"}:
-            raise ConsoleError(
-                {
-                    "cancelled": "query_cancelled",
-                    "timed_out": "query_timeout",
-                    "invalidated": "data_invalidated",
-                }[status]
-            )
+            reason = {
+                "cancelled": "query_cancelled",
+                "timed_out": "query_timeout",
+                "invalidated": "data_invalidated",
+            }[status]
+            self._reap(record, process, reason)
+            raise ConsoleError(reason)
+        if stop_set:
+            reason = stopped or "query_cancelled"
+            self._reap(record, process, reason)
+            raise ConsoleError(reason)
         if process.returncode != 0:
             self._reap(record, process, "failed")
             raise ConsoleError("sql_error")
@@ -770,7 +857,8 @@ class DatabaseConsole:
                     self._cv.notify_all()
                     return
                 if record.cleanup != "failed":
-                    record.status = "stopping"
+                    if record.status != "invalidated":
+                        record.status = "stopping"
                     record.cleanup = "pending"
                     record.error = reason
             return
@@ -783,6 +871,8 @@ class DatabaseConsole:
         try:
             if process.poll() is None:
                 os.killpg(os.getpgid(process.pid), 9)
+        except ProcessLookupError:
+            pass
         except OSError:
             self._fail_cleanup(record, process)
             return
@@ -809,16 +899,24 @@ class DatabaseConsole:
     def _reap(
         self, record: QueryRecord, process: subprocess.Popen, status: str
     ) -> None:
-        try:
-            if process.poll() is None:
-                raise OSError("worker is still running")
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                if pipe is not None and not pipe.closed:
+        if process.poll() is None:
+            self._fail_cleanup(record, process)
+            return
+        close_error: OSError | None = None
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None and not pipe.closed:
+                try:
                     pipe.close()
-        except OSError:
+                except OSError as exc:
+                    if close_error is None:
+                        close_error = exc
+        if close_error is not None:
             self._fail_cleanup(record, process)
             return
         with self._lock:
+            if record.process is not process and record.owner is not process:
+                self._cv.notify_all()
+                return
             record.process = None
             record.owner = None
             record.cleanup = (
@@ -927,23 +1025,47 @@ class DatabaseConsole:
 
 
 class DiagnosticProjection:
-    def invalidate(self, connection, *, memories, isolated):
+    def reconciliation_targets(self, connection, *, memories=(), isolated=None):
         del connection, memories, isolated
+        return (DIAGNOSTIC_TARGET,)
+
+    def invalidate(self, connection, *, memories=(), isolated=None):
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    sorted(tuple(item) for item in memories),
+                    sorted(isolated or ()),
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        inserted = connection.execute(
+            "INSERT OR IGNORE INTO memory_mirror_invalidations VALUES (?)",
+            (f"{DIAGNOSTIC_TARGET}:{digest}",),
+        ).rowcount
+        if not inserted:
+            return ()
         return (DIAGNOSTIC_TARGET,)
 
 
 class ConsoleCleanupPort:
-    def __init__(self, console: DatabaseConsole, inner):
+    def __init__(self, console: DatabaseConsole, inner=None):
         self._console = console
         self._inner = inner
 
     def verify(self, target_id: str, generation: int) -> bool:
         if target_id == DIAGNOSTIC_TARGET:
             return self._console.released()
+        if self._inner is None:
+            raise ValueError("cleanup_port_unavailable")
         return self._inner.verify(target_id, generation)
 
     def rebuild(self, target_id: str, generation: int) -> None:
         if target_id == DIAGNOSTIC_TARGET:
             self._console.invalidate_and_wait()
             return
+        if self._inner is None:
+            raise ValueError("cleanup_port_unavailable")
         self._inner.rebuild(target_id, generation)

@@ -94,6 +94,13 @@ class LoadedSkill:
         )
 
 
+_SKILL_TAG_BREAKOUT = re.compile(r"</\s*skills?\s*>", re.IGNORECASE)
+
+
+def _escape_skill_body(body):
+    return _SKILL_TAG_BREAKOUT.sub(lambda match: "&lt;" + match.group(0)[1:], body)
+
+
 def skill_section(skills):
     if not skills:
         return ""
@@ -103,7 +110,7 @@ def skill_section(skills):
         + "".join(
             f'\n<skill name="{s.name}" source="{s.source}" '
             f'overrides_builtin="{str(s.overrides_builtin).lower()}">\n'
-            + s.body
+            + _escape_skill_body(s.body)
             + "\n</skill>\n"
             for s in skills
         )

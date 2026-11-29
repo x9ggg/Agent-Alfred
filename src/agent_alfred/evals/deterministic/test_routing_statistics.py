@@ -1242,3 +1242,47 @@ def test_review_std01_persistent_cleanup_retains_owner_for_read_or_host_close(
                     child.wait()
                     for name in ("stdin", "stdout", "stderr"):
                         getattr(child, name).close()
+
+
+def test_m10_naive_as_of_rejected_and_sql_where_keeps_corruption_fail_closed(tmp_path):
+    import sqlite3
+    from datetime import datetime
+
+    import pytest
+
+    from agent_alfred.routing_statistics.service import (
+        StatisticsError,
+        query_statistics,
+        read_statistics,
+    )
+
+    naive = datetime(2026, 9, 20, 12, 0, 0)
+    for fn in (read_statistics, query_statistics):
+        with pytest.raises(StatisticsError) as caught:
+            fn(
+                str(tmp_path / "runs.sqlite3"),
+                window="7d",
+                as_of=naive,
+                process_instance_id="test",
+            )
+        assert caught.value.code == "invalid_as_of"
+        assert caught.value.status == 400
+
+    clock = FakeClock()
+    with runtime(tmp_path, [SKIP, "greeting"], clock=clock) as (host, _, _):
+        enable(host)
+        submit(host, "你好")
+        with sqlite3.connect(tmp_path / "runs.sqlite3") as conn:
+            conn.execute("PRAGMA ignore_check_constraints=ON")
+            conn.execute(
+                "INSERT INTO runs ("
+                "run_id, purpose, session_id, gateway, phase, outcome, "
+                "accepted_at, activity_revision, telemetry, admission_state"
+                ") VALUES ('bad-row','bogus_purpose',NULL,'cli','finished',"
+                "'completed','2026-09-16T00:00:00Z',999,NULL,'admitted')"
+            )
+            conn.commit()
+        assert DashboardApi(facade=host).routing_statistics() == (
+            503,
+            {"code": "statistics_invalid_data"},
+        )

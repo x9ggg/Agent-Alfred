@@ -36,7 +36,11 @@ class SkillTools:
                 "Existing user names are protected; "
                 "builtin overrides need user confirmation.",
                 object_schema(
-                    {key: string_schema() for key in ("name", "description", "body")},
+                    {
+                        "name": {**string_schema(), "maxLength": 64},
+                        "description": {**string_schema(), "maxLength": 2000},
+                        "body": {**string_schema(), "maxLength": 8000},
+                    },
                     ("name", "description", "body"),
                 ),
                 self.create,

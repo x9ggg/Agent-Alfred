@@ -219,3 +219,31 @@ def test_http_not_sent_does_not_count_as_occurred(prior_write):
         assert result.side_effect_state == ("occurred" if prior_write else "none")
     finally:
         conn.close()
+
+
+def test_m10_succeeding_non_terminal_missing_declared_write_fails_wave():
+    seen = []
+    b = GraphBuilder("missing_write")
+    b.add_node(
+        "partial",
+        fn_node(lambda s, c: NodeOutcome({"a": 1})),
+        writes=("a", "b"),
+    )
+    b.add_node(
+        "sibling",
+        fn_node(lambda s, c: NodeOutcome({"s": 2})),
+        writes=("s",),
+    )
+    b.add_node(
+        "next_node",
+        fn_node(lambda s, c: seen.append("next") or NodeOutcome()),
+        required_reads=("a",),
+        terminal=TerminalSpec.no_action("done"),
+    )
+    b.add_edge("partial", "next_node")
+    result = b.compile().invoke({})
+    assert isinstance(result, Failed)
+    assert result.error.code == "invalid_writes"
+    assert result.error.node_id == "partial"
+    assert dict(result.committed_state) == {}
+    assert seen == []

@@ -80,6 +80,33 @@ def test_ce01_exact_baseline_cli_requests_events_messages(tmp_path, mode):
         assert section["text"].count(anchor) == 1
         section["text"] = section["text"].replace(anchor, amendment, 1)
 
+    # H16 adds explicit maxLength bounds to draft_message, update_persona, and
+    # create_skill input schemas. Verify exact bounds on the current requests
+    # and apply the identical bounds to the old baseline before comparing every
+    # remaining byte below.
+    tool_max_lengths = {
+        "draft_message": {"recipient": 512, "subject": 512, "body": 65536},
+        "update_persona": {"content": 65536, "expected_version": 128},
+        "create_skill": {"name": 64, "description": 2000, "body": 8000},
+    }
+    for request in results[1]["requests"]:
+        for tool in request.get("tools", ()):
+            bounds = tool_max_lengths.get(tool.get("name"))
+            if bounds is None:
+                continue
+            props = tool["input_schema"]["properties"]
+            for field, limit in bounds.items():
+                assert props[field]["maxLength"] == limit
+    for request in expected["requests"]:
+        for tool in request.get("tools", ()):
+            bounds = tool_max_lengths.get(tool.get("name"))
+            if bounds is None:
+                continue
+            props = tool["input_schema"]["properties"]
+            for field, limit in bounds.items():
+                assert "maxLength" not in props[field]
+                props[field]["maxLength"] = limit
+
     # #109 adds only a stable message_anchor to this existing response. Verify
     # each anchor against its real persisted row before excluding that one
     # additive field; all original response fields remain compared below.

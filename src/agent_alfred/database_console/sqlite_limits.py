@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import sqlite3
 
 from agent_alfred.database_console.budget import SQLITE_HEAP_LIMIT
 
 
+@functools.lru_cache(maxsize=1)
 def _hard_heap_limit64():
     import _sqlite3
 

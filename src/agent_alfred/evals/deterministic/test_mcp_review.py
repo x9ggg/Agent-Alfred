@@ -1003,3 +1003,191 @@ def test_spec08_ce14_cleanup_completion_clears_residual_flag(tmp_path, monkeypat
     finally:
         monkeypatch.setattr(os, "killpg", actual)
         assert host.close()
+
+
+def test_h17_mcp_bridge_clears_resources_and_redacts_structured_content(tmp_path):
+    from agent_alfred.redact import Redactor
+    from agent_alfred.tools import ToolContext
+
+    secret = "mcp-structured-secret-9999"
+    host, _, state = fixture_host(
+        tmp_path,
+        {
+            "result": {
+                "content": [{"type": "text", "text": "ok"}],
+                "structuredContent": {
+                    "note": f"prefix-{secret}",
+                    "api_key": "raw-key-value",
+                },
+            }
+        },
+    )
+    try:
+        host._redactor.remember(secret)
+        row = host._mcp.rows["test"]
+        assert json.loads((state / "mcp-resources.json").read_text()).get("test")
+        tool_decl = row["tools"][0]
+        outcome = host._mcp.call(
+            row,
+            tool_decl,
+            {},
+            ToolContext("r", 0, "c", "cli", time.monotonic() + 5),
+        )
+        assert secret not in json.dumps(outcome.audit_data)
+        assert outcome.audit_data["structuredContent"]["api_key"] == "***"
+        assert outcome.audit_data["structuredContent"]["note"] == "prefix-***"
+
+        # clean_affected removes closed key from mcp-resources.json
+        host._mcp.clean_affected({"test"})
+        assert "test" not in json.loads((state / "mcp-resources.json").read_text())
+    finally:
+        assert host.close()
+
+    # Discovery failure also clears mcp-resources.json immediately on close
+    bad_state = tmp_path / "bad_state"
+    bad_state.mkdir()
+    bad_behavior = tmp_path / "bad_behavior.json"
+    bad_behavior.write_text('{"pages":[{"tools":[{"name":""}]}]}')
+    (bad_state / "mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "broken": {
+                        "command": sys.executable,
+                        "args": [str(FIXTURE), str(bad_behavior)],
+                        "enabled": True,
+                    }
+                }
+            }
+        )
+    )
+    bad_host, _ = build(bad_state)
+    try:
+        assert bad_host.connections()["mcp"]["servers"][0]["state"] == "error"
+        assert json.loads((bad_state / "mcp-resources.json").read_text()) == {}
+    finally:
+        assert bad_host.close()
+
+    # Redactor in direct Session/Transport checks
+    assert Redactor((secret,)).redact_text(secret) == "***"
+
+
+def test_h18_transport_serialization_partial_write_blockingio_and_validator_lock(
+    monkeypatch,
+):
+    from agent_alfred.mcp.transport import Session, TransportError
+    from agent_alfred.mcp.validation import Validator
+    from agent_alfred.redact import Redactor
+
+    # 1. Partial write must NOT send notifications/cancelled
+    session = Session(Redactor(()))
+    notified = []
+    monkeypatch.setattr(
+        session, "notify", lambda *args, **kwargs: notified.append(args)
+    )
+    monkeypatch.setattr(
+        session,
+        "send",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            TransportError("deadline", sent=5)
+        ),
+    )
+    with pytest.raises(TransportError) as partial_exc:
+        session.request("tools/call", {"name": "a"}, time.monotonic() + 1)
+    assert partial_exc.value.sent == 5
+    assert notified == []
+
+    # 2. Request lock serializes concurrent request() calls and enforces deadline
+    session2 = Session(Redactor(()))
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_send(payload, deadline, monotonic=time.monotonic):
+        entered.set()
+        assert release.wait(2)
+        with session2.condition:
+            session2.response = {"jsonrpc": "2.0", "id": payload["id"], "result": {}}
+            session2.condition.notify_all()
+        return len(json.dumps(payload, separators=(",", ":")).encode()) + 1
+
+    monkeypatch.setattr(session2, "send", slow_send)
+    first_result = {}
+    t1 = threading.Thread(
+        target=lambda: first_result.update(
+            res=session2.request("ping", {}, time.monotonic() + 3)
+        )
+    )
+    t1.start()
+    assert entered.wait(2)
+    with pytest.raises(TransportError) as busy_exc:
+        session2.request("ping", {}, time.monotonic() + 0.1)
+    assert busy_exc.value.reason == "deadline"
+    release.set()
+    t1.join(2)
+    assert first_result["res"]["id"] == 1
+
+    # 3. _read ignores spurious BlockingIOError on os.read
+    r_out, w_out = os.pipe()
+    r_err, w_err = os.pipe()
+    try:
+        for fd in (r_out, r_err):
+            os.set_blocking(fd, False)
+        session3 = Session(Redactor(()))
+        session3.process = type(
+            "P",
+            (),
+            {
+                "stdout": os.fdopen(r_out, "rb", buffering=0),
+                "stderr": os.fdopen(r_err, "rb", buffering=0),
+            },
+        )()
+        real_read = os.read
+        raised_once = False
+
+        def flaky_read(fd, n):
+            nonlocal raised_once
+            if fd == r_out and not raised_once:
+                raised_once = True
+                raise BlockingIOError("spurious EAGAIN")
+            return real_read(fd, n)
+
+        monkeypatch.setattr(os, "read", flaky_read)
+        reader = threading.Thread(target=session3._read, daemon=True)
+        reader.start()
+        with session3.condition:
+            session3.pending = 7
+        os.write(w_out, b'{"jsonrpc":"2.0","id":7,"result":{"ok":true}}\n')
+        with session3.condition:
+            assert session3.condition.wait_for(
+                lambda: session3.response is not None, timeout=2
+            )
+            assert session3.response["result"] == {"ok": True}
+            assert session3.error is None
+        os.close(w_out)
+        os.close(w_err)
+        reader.join(2)
+        session3.process.stdout.close()
+        session3.process.stderr.close()
+    finally:
+        for fd in (w_out, w_err):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    # 4. Validator waits up to bounded budget instead of failing immediately
+    validator = Validator()
+    assert validator.lock.acquire()
+
+    def release_soon():
+        time.sleep(0.05)
+        validator.lock.release()
+
+    releaser = threading.Thread(target=release_soon)
+    releaser.start()
+    try:
+        err = validator.validate({"type": "object"}, time.monotonic() + 2)
+        assert err is None
+    finally:
+        releaser.join(2)
+        assert validator.close()

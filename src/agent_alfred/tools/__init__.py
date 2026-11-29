@@ -319,7 +319,7 @@ class ToolRegistry:
                     "capability_id": tool.capability_id,
                     "effect": tool.effect,
                     "availability": policy.unavailable_reason
-                    if external and policy.unavailable_reason
+                    if policy.unavailable_reason
                     else "configured"
                     if not external or policy.configured
                     else "unconfigured",
@@ -335,7 +335,7 @@ class ToolRegistry:
                     "reason": self._external_block
                     if external and self._external_block
                     else policy.unavailable_reason
-                    if external and policy.unavailable_reason
+                    if policy.unavailable_reason
                     else "not_authorized"
                     if tool.name not in exposed
                     else "configuration_required"
@@ -364,8 +364,10 @@ class ToolRegistry:
         exposed = []
         for tool in self._tools:
             policy = self._policies.get(tool.name, ToolPolicy())
+            if policy.unavailable_reason:
+                continue
             if tool.effect == "external":
-                if self._external_block or policy.unavailable_reason:
+                if self._external_block:
                     continue
                 if policy.authorization == "denied" or (
                     policy.configured and policy.authorization != "allowed"
@@ -444,7 +446,7 @@ class ToolRegistry:
             outcome = ToolFailure("unknown_tool", (TextBlock("Unknown tool."),))
         elif tool.effect == "external" and self._external_block:
             outcome = ToolFailure("unavailable", (TextBlock(self._external_block),))
-        elif tool.effect == "external" and self.policy(tool.name).unavailable_reason:
+        elif self.policy(tool.name).unavailable_reason:
             outcome = ToolFailure(
                 "unavailable", (TextBlock(self.policy(tool.name).unavailable_reason),)
             )
@@ -667,9 +669,61 @@ class ToolRegistry:
             )
             content = (TextBlock(header + "\n" + "\n".join(x.text for x in content)),)
         audit = self._redactor.redact_text("\n".join(block.text for block in content))
+        stripped = audit.lstrip()
+        array_shaped = stripped.startswith("[")
+        json_shaped = stripped.startswith(("{", "["))
+        truncated = len(audit) > self._limit
+        if json_shaped and len(audit) <= 1048576 and not (truncated and array_shaped):
+            decoder = json.JSONDecoder(
+                object_pairs_hook=_unique_projection_object,
+                parse_constant=_reject_json_constant,
+            )
+            try:
+                parsed = decoder.decode(audit)
+            except (ValueError, RecursionError):
+                parsed = None
+            if parsed is not None:
+                redacted = self._redactor.redact_jsonable(parsed)
+                if redacted != parsed:
+                    audit = json.dumps(
+                        redacted,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    )
+                    truncated = len(audit) > self._limit
+            else:
+                secret_found = False
+
+                def _check_pairs(pairs):
+                    nonlocal secret_found
+                    result = {}
+                    for key, item in pairs:
+                        if self._redactor.redact_jsonable({key: item}) != {key: item}:
+                            secret_found = True
+                        result[key] = item
+                    return result
+
+                try:
+                    raw_parsed = json.loads(
+                        audit,
+                        object_pairs_hook=_check_pairs,
+                        parse_constant=_reject_json_constant,
+                    )
+                except (ValueError, RecursionError):
+                    raw_parsed = None
+                if raw_parsed is not None:
+                    redacted_raw = self._redactor.redact_jsonable(raw_parsed)
+                    if secret_found or redacted_raw != raw_parsed:
+                        audit = json.dumps(
+                            redacted_raw,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        )
+                        truncated = len(audit) > self._limit
         digest = hashlib.sha256(audit.encode("utf-8")).hexdigest()
         original_bytes = len(audit.encode("utf-8"))
-        truncated = len(audit) > self._limit
         model = audit
         if truncated:
             array_shaped = audit.lstrip().startswith("[")
@@ -782,6 +836,10 @@ class ToolRegistry:
                 envelope,
             )
         return execution
+
+
+def _reject_json_constant(_value):
+    raise ValueError("json_number")
 
 
 def _unique_projection_object(pairs):

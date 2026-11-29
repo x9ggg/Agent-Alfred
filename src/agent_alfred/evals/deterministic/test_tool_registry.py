@@ -487,3 +487,88 @@ def test_external_effect_records_started_before_call_then_final_state():
 def test_malformed_supported_schema_keywords_are_rejected(schema):
     with pytest.raises(ValueError):
         ToolRegistry((declaration(schema),), clock=FakeClock())
+
+
+def test_h16_json_outputs_redacted_consistently_and_suspend_tools_all_effects():
+    from dataclasses import replace
+
+    from agent_alfred.events import CapturingSink, FanOutSink
+    from agent_alfred.messages import TextBlock, ToolCallBlock
+    from agent_alfred.redact import Redactor
+    from agent_alfred.tools import ToolContext
+
+    secret = "skToolSecret9876"
+    escaped = "".join(f"\\u{ord(ch):04x}" for ch in secret)
+    redactor = Redactor((secret,))
+
+    for payload_text in (
+        '{"api_key":"plain-key","note":"ok"}',
+        '{"note":"' + escaped + '"}',
+        '[{"note":"' + escaped + '"}]',
+        '{"note":"' + escaped + '","note":"safe"}',
+        '{"api_key":"plain-key","pad":"' + ("x" * 200) + '"}',
+    ):
+        sink = CapturingSink()
+        events = FanOutSink([sink], process_instance_id="p", redactor=redactor)
+        registry = ToolRegistry(
+            (
+                replace(
+                    declaration(),
+                    fn=lambda args, ctx, text=payload_text: ToolSuccess(
+                        (TextBlock(text),)
+                    ),
+                ),
+            ),
+            clock=FakeClock(),
+            redactor=redactor,
+            model_content_limit=120,
+        )
+        execution = registry.execute(
+            ToolCallBlock("c", "read", {}),
+            ToolContext("r", 0, "c", "cli", 30),
+            events=events,
+        )
+        out = execution.block.content[0].text
+        assert "plain-key" not in out
+        assert secret not in out
+        assert escaped not in out
+        finished = sink.events[-1].payload
+        assert "plain-key" not in finished.audit_content
+        assert secret not in finished.audit_content
+        assert escaped not in finished.audit_content
+
+    # suspend_tools enforces unavailable_reason across local_read and local_write
+    called = []
+    registry = ToolRegistry(
+        (
+            Tool(
+                "local_r",
+                "Local read",
+                {"type": "object"},
+                lambda a, c: called.append("r") or ToolSuccess((TextBlock("ok"),)),
+                "local_read",
+            ),
+            Tool(
+                "local_w",
+                "Local write",
+                {"type": "object"},
+                lambda a, c: called.append("w") or ToolSuccess((TextBlock("ok"),)),
+                "local_write",
+            ),
+        ),
+        clock=FakeClock(),
+    )
+    registry.suspend_tools(("local_r", "local_w"), "maintenance_pause")
+    assert registry.schemas() == ()
+    catalog = {row["name"]: row for row in registry.catalog()}
+    for name in ("local_r", "local_w"):
+        assert catalog[name]["exposure"] == "hidden"
+        assert catalog[name]["reason"] == "maintenance_pause"
+        assert catalog[name]["availability"] == "maintenance_pause"
+        res = registry.execute(
+            ToolCallBlock("c", name, {}),
+            ToolContext("r", 0, "c", "cli", 30),
+        )
+        assert res.block.is_error
+        assert "maintenance_pause" in res.block.content[0].text
+    assert called == []

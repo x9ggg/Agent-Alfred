@@ -48,7 +48,10 @@ class PersonaTools:
                 "Preserve instructions the user did not ask to change. "
                 "Next Run applies it.",
                 object_schema(
-                    {"content": string_schema(), "expected_version": string_schema()},
+                    {
+                        "content": {**string_schema(), "maxLength": 65536},
+                        "expected_version": {**string_schema(), "maxLength": 128},
+                    },
                     ("content", "expected_version"),
                 ),
                 self.update,

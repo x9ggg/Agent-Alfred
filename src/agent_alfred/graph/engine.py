@@ -271,6 +271,17 @@ class CompiledGraph:
                     return failed(
                         NodeError(router.source, "routing_failed", type(exc).__name__)
                     )
+            for node in wave:
+                if (
+                    wave_status.get(node.node_id) == "succeeded"
+                    and not node.terminal
+                    and set(pending[node.node_id]) != set(node.writes)
+                ):
+                    return failed(
+                        NodeError(
+                            node.node_id, "invalid_writes", "illegal wave write set"
+                        )
+                    )
             for edge in self.edges:
                 if edge.source not in wave_status:
                     continue

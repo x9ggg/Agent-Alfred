@@ -25,8 +25,17 @@ class Validator:
         )
 
     def validate(self, schema, deadline, monotonic=time.monotonic, **instance):
-        if not self.lock.acquire(blocking=False):
-            return "validation_busy"
+        wait_deadline = min(deadline, monotonic() + 2.0)
+        while True:
+            left = wait_deadline - monotonic()
+            if left <= 0:
+                return (
+                    "validation_deadline"
+                    if deadline - monotonic() <= 0
+                    else "validation_busy"
+                )
+            if self.lock.acquire(timeout=min(left, 0.05)):
+                break
         try:
             if not self.close():
                 return "validation_cleanup_incomplete"

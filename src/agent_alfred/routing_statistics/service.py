@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 
@@ -203,6 +203,8 @@ def read_statistics(
 ):
     if window not in WINDOWS:
         raise StatisticsError("invalid_window", 400)
+    if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
+        raise StatisticsError("invalid_as_of", 400)
     deadline = work_clock() + 2.0
 
     def check(stage):
@@ -242,9 +244,20 @@ def read_statistics(
         )
         check("sql")
         conn.execute("BEGIN")
+        purposes = tuple(sorted(schema.PURPOSES))
+        gateways = tuple(sorted(schema.GATEWAYS))
+        purpose_sql = ",".join("?" for _ in purposes)
+        gateway_sql = ",".join("?" for _ in gateways)
         cursor = conn.execute(
             "SELECT run_id, purpose, gateway, admission_state, accepted_at, phase, "
-            "routing_admission, telemetry FROM runs"
+            "routing_admission, telemetry FROM runs "
+            "WHERE (purpose = 'chat' AND gateway IN ('cli', 'web') "
+            "AND admission_state = 'admitted') "
+            f"OR purpose IS NULL OR purpose NOT IN ({purpose_sql}) "
+            f"OR gateway IS NULL OR gateway NOT IN ({gateway_sql}) "
+            "OR admission_state IS NULL OR admission_state NOT IN "
+            "('admitted', 'pending', 'rejected', 'unconfirmed')",
+            (*purposes, *gateways),
         )
         check("snapshot")
         for (
@@ -406,6 +419,8 @@ def query_statistics(
     deadline = _deadline if _deadline is not None else time.monotonic() + 2.0
     if not isinstance(window, str) or window not in WINDOWS:
         raise StatisticsError("invalid_window", 400)
+    if not isinstance(as_of, datetime) or as_of.utcoffset() is None:
+        raise StatisticsError("invalid_as_of", 400)
     request = json.dumps(
         dict(
             path=path,

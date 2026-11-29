@@ -35,10 +35,14 @@ def cell(value: object) -> dict[str, object]:
     raise ConsoleError("data_invalid")
 
 
-def dump(payload: dict[str, Any]) -> bytes:
+def _dump_value(value: Any) -> bytes:
     return json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
+
+
+def dump(payload: dict[str, Any]) -> bytes:
+    return _dump_value(payload)
 
 
 def _payload(
@@ -67,51 +71,81 @@ def encode_rows(
     if len(columns) > RESULT_COLUMN_LIMIT:
         raise ConsoleError("invalid_request")
     encoded: list[list[dict[str, object]]] = []
+    row_sizes: list[int] = []
+    rows_bytes = 0
     empty = _payload(envelope, columns, [], truncated=False, reasons=[])
-    if len(dump(empty)) > RESULT_JSON_LIMIT:
+    base_bytes = len(dump(empty))
+    if base_bytes > RESULT_JSON_LIMIT:
         raise ConsoleError("result_too_large")
     while True:
         try:
             row = next(rows)
         except StopIteration:
-            return (
-                empty
-                if not encoded
-                else _payload(envelope, columns, encoded, truncated=False, reasons=[])
-            )
+            if not encoded:
+                return empty
+            payload = _payload(envelope, columns, encoded, truncated=False, reasons=[])
+            if len(dump(payload)) > RESULT_JSON_LIMIT:
+                return _fit_truncated(
+                    envelope, columns, encoded, row_sizes, rows_bytes, ["bytes"]
+                )
+            return payload
         encoded_row = [cell(value) for value in row]
         if len(encoded_row) != len(columns):
             raise ConsoleError("data_invalid")
-        candidate = encoded + [encoded_row]
-        complete = _payload(envelope, columns, candidate, truncated=False, reasons=[])
-        if len(dump(complete)) > RESULT_JSON_LIMIT:
+        row_size = len(_dump_value(encoded_row))
+        next_count = len(encoded) + 1
+        next_rows_bytes = rows_bytes + row_size + (1 if encoded else 0)
+        if (
+            base_bytes + next_rows_bytes + (len(str(next_count)) - 1)
+            > RESULT_JSON_LIMIT
+        ):
             if not encoded:
                 raise ConsoleError("result_too_large")
-            return _fit_truncated(envelope, columns, encoded, ["bytes"])
-        encoded = candidate
+            return _fit_truncated(
+                envelope, columns, encoded, row_sizes, rows_bytes, ["bytes"]
+            )
+        encoded.append(encoded_row)
+        row_sizes.append(row_size)
+        rows_bytes = next_rows_bytes
         if len(encoded) < RESULT_ROW_LIMIT:
             continue
         try:
             extra = next(rows)
         except StopIteration:
-            return _payload(envelope, columns, encoded, truncated=False, reasons=[])
+            payload = _payload(envelope, columns, encoded, truncated=False, reasons=[])
+            if len(dump(payload)) > RESULT_JSON_LIMIT:
+                return _fit_truncated(
+                    envelope, columns, encoded, row_sizes, rows_bytes, ["bytes"]
+                )
+            return payload
         for value in extra:
             cell(value)
-        return _fit_truncated(envelope, columns, encoded, ["rows"])
+        return _fit_truncated(
+            envelope, columns, encoded, row_sizes, rows_bytes, ["rows"]
+        )
 
 
 def _fit_truncated(
     envelope: dict[str, Any],
     columns: list[str],
     encoded: list[list[dict[str, object]]],
+    row_sizes: list[int],
+    rows_bytes: int,
     reasons: list[str],
 ) -> dict[str, Any]:
-    while True:
-        payload = _payload(envelope, columns, encoded, truncated=True, reasons=reasons)
-        if len(dump(payload)) <= RESULT_JSON_LIMIT:
-            if not encoded:
-                raise ConsoleError("result_too_large")
-            return payload
-        if not encoded:
-            raise ConsoleError("result_too_large")
-        encoded = encoded[:-1]
+    trunc_empty = _payload(envelope, columns, [], truncated=True, reasons=reasons)
+    trunc_base = len(dump(trunc_empty))
+    while encoded:
+        if (
+            trunc_base + rows_bytes + (len(str(len(encoded))) - 1)
+            <= RESULT_JSON_LIMIT
+        ):
+            payload = _payload(
+                envelope, columns, encoded, truncated=True, reasons=reasons
+            )
+            if len(dump(payload)) <= RESULT_JSON_LIMIT:
+                return payload
+        removed = row_sizes.pop()
+        encoded.pop()
+        rows_bytes -= removed + (1 if encoded else 0)
+    raise ConsoleError("result_too_large")
