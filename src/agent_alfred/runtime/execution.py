@@ -23,6 +23,7 @@ from agent_alfred.events import (
     FanOutSink,
     RunStarted,
     SequencedEvent,
+    StepFinished,
     StepStarted,
 )
 from agent_alfred.loop.assistant import Assistant, AssistantEvents
@@ -711,70 +712,94 @@ class RunExecutor:
             reply = None
             del exc
         finally:
-            aggregation_facts = item.memory_telemetry.get("aggregation")
-            if aggregation_facts is not None:
-                if error:
-                    aggregation_facts["error"] = error
-                    aggregation_facts["fallback"]["reason"] = error
-                item.memory_telemetry["aggregation"] = self._redactor.redact_jsonable(
-                    aggregation_facts
-                )
-            routing_facts = item.memory_telemetry.get("routing")
-            if routing_facts is not None:
-                fallback = routing_facts["fallback"]
-                if fallback_start is not None and fallback.get("entered"):
-                    fallback["model_requests"] = sum(
-                        len(r.attempts) for r in all_results[fallback_start:]
-                    )
-                if (
-                    error
-                    and not fallback["entered"]
-                    and fallback["decision"] in ("not_needed", "allowed")
-                ):
-                    reason = (
-                        "cancelled"
-                        if outcome == "interrupted"
-                        else "overall_deadline"
-                        if error in ("overall_deadline", "input_deadline_exceeded")
-                        else "input_evidence_unavailable"
-                        if error
-                        in (
-                            "input_evidence_unavailable",
-                            "input_resolution_unavailable",
-                            "input_limit_exceeded",
+            try:
+                try:
+                    aggregation_facts = item.memory_telemetry.get("aggregation")
+                    if aggregation_facts is not None:
+                        if error:
+                            aggregation_facts["error"] = error
+                            if isinstance(aggregation_facts.get("fallback"), dict):
+                                aggregation_facts["fallback"]["reason"] = error
+                        try:
+                            item.memory_telemetry["aggregation"] = (
+                                self._redactor.redact_jsonable(aggregation_facts)
+                            )
+                        except Exception:
+                            item.memory_telemetry.pop("aggregation", None)
+                    routing_facts = item.memory_telemetry.get("routing")
+                    if routing_facts is not None:
+                        fallback = routing_facts["fallback"]
+                        if fallback_start is not None and fallback.get("entered"):
+                            fallback["model_requests"] = sum(
+                                len(r.attempts) for r in all_results[fallback_start:]
+                            )
+                        if (
+                            error
+                            and not fallback["entered"]
+                            and fallback["decision"] in ("not_needed", "allowed")
+                        ):
+                            reason = (
+                                "cancelled"
+                                if outcome == "interrupted"
+                                else "overall_deadline"
+                                if error
+                                in ("overall_deadline", "input_deadline_exceeded")
+                                else "input_evidence_unavailable"
+                                if error
+                                in (
+                                    "input_evidence_unavailable",
+                                    "input_resolution_unavailable",
+                                    "input_limit_exceeded",
+                                )
+                                else "forced_stop"
+                            )
+                            fallback.update(decision="blocked", reason=reason)
+                            stats = item.memory_telemetry.get("routing_statistics")
+                            if stats is not None:
+                                stats["blocked"] = reason
+                            routing_facts.setdefault("error", error)
+                except Exception:
+                    pass
+                try:
+                    if self._file_tools is not None:
+                        self._file_tools.set_run_deadline(float("inf"))
+                except Exception:
+                    pass
+                try:
+                    receipts = item.memory_telemetry.pop("system_receipts", [])
+                    if receipts and outcome != "interrupted":
+                        blocks = () if reply is None else reply.blocks
+                        reply = Message(
+                            "assistant",
+                            (
+                                *blocks,
+                                TextBlock("\n\n系统操作回执：\n" + "\n".join(receipts)),
+                            ),
                         )
-                        else "forced_stop"
+                except Exception:
+                    pass
+                try:
+                    record = getattr(
+                        self._coordinator, "record_connection_observation", None
                     )
-                    fallback.update(decision="blocked", reason=reason)
-                    stats = item.memory_telemetry.get("routing_statistics")
-                    if stats is not None:
-                        stats["blocked"] = reason
-                    routing_facts.setdefault("error", error)
-            if self._file_tools is not None:
-                self._file_tools.set_run_deadline(float("inf"))
-            receipts = item.memory_telemetry.pop("system_receipts", [])
-            if receipts and outcome != "interrupted":
-                blocks = () if reply is None else reply.blocks
-                reply = Message(
-                    "assistant",
-                    (*blocks, TextBlock("\n\n系统操作回执：\n" + "\n".join(receipts))),
+                    if callable(record):
+                        record(item, outcome, error)
+                except Exception:
+                    pass
+            finally:
+                # The one thing no exception may skip. run.finished, the
+                # durability barrier, the database finalizer and the lease
+                # release all happen inside settle(); a Run that reached this
+                # point is decided, whatever brought it here.
+                self._recorder.settle(
+                    item,
+                    outcome=outcome,
+                    reply=reply,
+                    error=error,
+                    step_count=max(step_count, budget.used),
+                    duration_ms=duration_ms,
+                    model_results=tuple(all_results),
                 )
-            record = getattr(self._coordinator, "record_connection_observation", None)
-            if callable(record):
-                record(item, outcome, error)
-            # The one thing no exception may skip. run.finished, the
-            # durability barrier, the database finalizer and the lease
-            # release all happen inside settle(); a Run that reached this
-            # point is decided, whatever brought it here.
-            self._recorder.settle(
-                item,
-                outcome=outcome,
-                reply=reply,
-                error=error,
-                step_count=max(step_count, budget.used),
-                duration_ms=duration_ms,
-                model_results=tuple(all_results),
-            )
 
     def _consolidate(self, item, ledger, run_started, budget):
         from agent_alfred.loop.assistant import LoopResult
@@ -821,66 +846,89 @@ class RunExecutor:
         release_error_code = "storage_write_failed"
         try:
             lease = budget.reserve_step("consolidation")
+            step_started = self._clock.monotonic()
+            envelope = EventEnvelope(
+                ts=step_started,
+                run_id=item.run_id,
+                session_id=item.session_id,
+                step_index=lease.step_index,
+                attempt_id=None,
+                node_id="consolidation",
+                source=item.request.gateway,
+            )
             self._events.emit(
                 StepStarted(step_index=lease.step_index),
-                EventEnvelope(
-                    ts=self._clock.monotonic(),
-                    run_id=item.run_id,
-                    session_id=item.session_id,
-                    step_index=lease.step_index,
-                    attempt_id=None,
-                    node_id="consolidation",
-                    source=item.request.gateway,
-                ),
+                envelope,
             )
+            stop_reason = "error"
+            try:
+                def preflight(attempt_id, deadline):
+                    self._reject_expired_consolidation_deadline(
+                        deadline, run_started, item
+                    )
+                    memories = tuple(
+                        (ref["kind"], ref["id"], ref["version"])
+                        for ref in begun.get("candidate_refs") or ()
+                    )
+                    registered = self._memory_service.forgetting.register_read(
+                        item.run_id,
+                        sources=tuple(begun.get("source_run_ids") or ()),
+                        memories=memories,
+                        attempt_id=attempt_id,
+                        purpose="consolidation",
+                        context=context,
+                        input_explanation={
+                            "step_index": lease.step_index,
+                            "attempt_id": attempt_id,
+                            "purpose": "consolidation",
+                        },
+                        provisional=True,
+                    )
+                    if "error" in registered:
+                        raise InputEvidenceError("input_evidence_unavailable")
+                    pending.append(attempt_id)
+                    token = self._memory_service.forgetting.evaluate_automatic_records(
+                        memories
+                    )
+                    if "error" in token:
+                        raise InputEvidenceError("input_evidence_unavailable")
+                    if token["denied"]:
+                        raise InputEvidenceError("input_sources_changed")
+                    consolidation = self._memory_service.consolidation
+                    if not consolidation.generation_input_is_current(
+                        begun["batch_id"], begun["revision"], item.run_id
+                    ):
+                        raise InputEvidenceError("input_sources_changed")
+                    self._reject_expired_consolidation_deadline(
+                        deadline, run_started, item
+                    )
 
-            def preflight(attempt_id, deadline):
-                self._reject_expired_consolidation_deadline(
-                    deadline, run_started, item
+                request = self._memory_service.consolidation.thaw_request(
+                    begun["request"], on_attempt_preflight=preflight
                 )
-                memories = tuple(
-                    (ref["kind"], ref["id"], ref["version"])
-                    for ref in begun.get("candidate_refs") or ()
+                deadline = None
+                if item.snapshot.overall_deadline_s is not None:
+                    deadline = run_started + item.snapshot.overall_deadline_s
+                self._events.bind_origin(envelope)
+                try:
+                    result = ledger.respond(
+                        request, events=self._events, deadline=deadline
+                    )
+                    if result.response is not None:
+                        stop_reason = result.response.stop_reason
+                finally:
+                    self._events.bind_origin(None)
+            finally:
+                self._events.emit(
+                    StepFinished(
+                        step_index=lease.step_index,
+                        stop_reason=stop_reason,
+                        duration_ms=max(
+                            0, int((self._clock.monotonic() - step_started) * 1000)
+                        ),
+                    ),
+                    envelope,
                 )
-                registered = self._memory_service.forgetting.register_read(
-                    item.run_id,
-                    sources=tuple(begun.get("source_run_ids") or ()),
-                    memories=memories,
-                    attempt_id=attempt_id,
-                    purpose="consolidation",
-                    context=context,
-                    input_explanation={
-                        "step_index": lease.step_index,
-                        "attempt_id": attempt_id,
-                        "purpose": "consolidation",
-                    },
-                    provisional=True,
-                )
-                if "error" in registered:
-                    raise InputEvidenceError("input_evidence_unavailable")
-                pending.append(attempt_id)
-                token = self._memory_service.forgetting.evaluate_automatic_records(
-                    memories
-                )
-                if "error" in token:
-                    raise InputEvidenceError("input_evidence_unavailable")
-                if token["denied"]:
-                    raise InputEvidenceError("input_sources_changed")
-                if not self._memory_service.consolidation.generation_input_is_current(
-                    begun["batch_id"], begun["revision"], item.run_id
-                ):
-                    raise InputEvidenceError("input_sources_changed")
-                self._reject_expired_consolidation_deadline(
-                    deadline, run_started, item
-                )
-
-            request = self._memory_service.consolidation.thaw_request(
-                begun["request"], on_attempt_preflight=preflight
-            )
-            deadline = None
-            if item.snapshot.overall_deadline_s is not None:
-                deadline = run_started + item.snapshot.overall_deadline_s
-            result = ledger.respond(request, deadline=deadline)
             self._resolve_consolidation_inputs(item, context, pending, ledger)
             finished = self._memory_service.consolidation.finish_generation(
                 begun["batch_id"],
@@ -1094,8 +1142,18 @@ class RunExecutor:
                         parse_control,
                     )
 
-                    recorded = json.loads(telemetry).get("memory", {}).get("skills", {})
-                    if recorded.get("control_line_applied") is True:
+                    try:
+                        parsed = json.loads(telemetry)
+                    except ValueError, TypeError:
+                        parsed = None
+                    memory = parsed.get("memory") if isinstance(parsed, dict) else None
+                    recorded = (
+                        memory.get("skills") if isinstance(memory, dict) else None
+                    )
+                    if (
+                        isinstance(recorded, dict)
+                        and recorded.get("control_line_applied") is True
+                    ):
                         try:
                             control = parse_control(message_plain_text(message))
                         except SkillPreparationError:

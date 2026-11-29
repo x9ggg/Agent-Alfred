@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +37,11 @@ def read_evidence(
         pruned = conn.execute(
             "SELECT prune_reason FROM trace_prunes WHERE run_id = ?", (run_id,)
         ).fetchone()
+        input_rows = conn.execute(
+            "SELECT kind,explanation FROM run_input_explanations WHERE run_id=? "
+            "ORDER BY id",
+            (run_id,),
+        ).fetchall()
     from agent_alfred.runtime.telemetry import finalization_metadata
 
     metadata = finalization_metadata(row[1], phase=row[0])
@@ -52,11 +59,6 @@ def read_evidence(
         }
     if not isinstance(telemetry.get("attempts"), list):
         telemetry["attempts"] = []
-    with store.reading() as conn:
-        input_rows = conn.execute(
-            "SELECT kind,explanation FROM run_input_explanations WHERE run_id=? "
-            "ORDER BY id", (run_id,),
-        ).fetchall()
     if input_rows:
         memory = telemetry.setdefault("memory", {
             "gate_state": "legacy_unknown", "gate": None,
@@ -205,6 +207,48 @@ def _endpoint_bindings(raw):
         return None, "unavailable"
 
 
+def _read_regular_at(dir_fd: int, name: str, limit: int) -> bytes:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(name, flags, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("not a regular file")
+        chunks: list[bytes] = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _open_dir_nofollow(path: Path | str, *, dir_fd: int | None = None) -> int:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise OSError("not a directory")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _read_trace(root: Path, run_id: str, *, detailed=False) -> tuple[str, list]:
     digest = hashlib.sha256(run_id.encode()).hexdigest()[:32]
     try:
@@ -213,23 +257,35 @@ def _read_trace(root: Path, run_id: str, *, detailed=False) -> tuple[str, list]:
             reason = "missing" if not candidates else "corrupt"
             return reason if detailed else "unavailable", []
         bundle = candidates[0]
-        if any(path.is_symlink() for path in (
-            root, bundle.parent, bundle, bundle / "meta.json", bundle / "trace.jsonl"
-        )):
-            return "corrupt" if detailed else "unavailable", []
-        with (bundle / "meta.json").open("rb") as source:
-            metadata = json.loads(source.read(8193))
-        created = datetime.fromisoformat(metadata["created_at"].replace("Z", "+00:00"))
-        if (
-            metadata["run_id"] != run_id
-            or metadata["run_storage_id"] != digest
-            or metadata["run_dir_name"] != bundle.name
-            or created.strftime("%Y-%m-%d") != bundle.parent.name
-            or created.strftime("%H%M%S") + "Z-" + digest != bundle.name
-        ):
-            return "corrupt" if detailed else "unavailable", []
-        with (bundle / "trace.jsonl").open("rb") as source:
-            data = source.read(MAX_TRACE_BYTES + 1)
+        root_fd = _open_dir_nofollow(root)
+        try:
+            day_fd = _open_dir_nofollow(bundle.parent.name, dir_fd=root_fd)
+            try:
+                bundle_fd = _open_dir_nofollow(bundle.name, dir_fd=day_fd)
+                try:
+                    metadata = json.loads(
+                        _read_regular_at(bundle_fd, "meta.json", 8193)
+                    )
+                    created = datetime.fromisoformat(
+                        metadata["created_at"].replace("Z", "+00:00")
+                    )
+                    if (
+                        metadata["run_id"] != run_id
+                        or metadata["run_storage_id"] != digest
+                        or metadata["run_dir_name"] != bundle.name
+                        or created.strftime("%Y-%m-%d") != bundle.parent.name
+                        or created.strftime("%H%M%S") + "Z-" + digest != bundle.name
+                    ):
+                        return "corrupt" if detailed else "unavailable", []
+                    data = _read_regular_at(
+                        bundle_fd, "trace.jsonl", MAX_TRACE_BYTES + 1
+                    )
+                finally:
+                    os.close(bundle_fd)
+            finally:
+                os.close(day_fd)
+        finally:
+            os.close(root_fd)
         if len(data) > MAX_TRACE_BYTES:
             return "too_large", []
         lines = data.splitlines(keepends=True)
@@ -239,9 +295,12 @@ def _read_trace(root: Path, run_id: str, *, detailed=False) -> tuple[str, list]:
         events = [json.loads(line) for line in lines]
         previous = 0
         for event in events:
-            if (event["run_id"] != run_id
-                    or event["process_instance_id"] != metadata["process_instance_id"]
-                    or type(event["seq"]) is not int or event["seq"] <= previous):
+            if (
+                event["run_id"] != run_id
+                or event["process_instance_id"] != metadata["process_instance_id"]
+                or type(event["seq"]) is not int
+                or event["seq"] <= previous
+            ):
                 return "corrupt" if detailed else "unavailable", []
             previous = event["seq"]
         finished = events and events[-1]["payload_name"] == "run.finished"

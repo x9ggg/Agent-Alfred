@@ -23,6 +23,14 @@ _PRIVATE_V4 = tuple(
     )
 )
 _ULA = ipaddress.ip_network("fc00::/7")
+_WELL_KNOWN_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+_BLOCKED_V6_TRANSITION = (
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),  # SIIT IPv4-translated (RFC 2765)
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # Local-use NAT64 (RFC 8215)
+    ipaddress.IPv6Network("2002::/16"),  # 6to4 (RFC 3056)
+    ipaddress.IPv6Network("2001::/32"),  # Teredo (RFC 4380)
+)
 _METADATA = frozenset(
     map(
         ipaddress.ip_address,
@@ -50,8 +58,26 @@ class DestinationPolicy:
             # ipaddress otherwise compares scoped metadata unequal to its IP.
             if address.version == 6:
                 address = ipaddress.IPv6Address(int(address))
-            if address.version == 6 and address.ipv4_mapped is not None:
-                address = address.ipv4_mapped
+                if address.ipv4_mapped is not None:
+                    address = address.ipv4_mapped
+                elif any(address in network for network in _BLOCKED_V6_TRANSITION):
+                    raise ValueError
+                elif address in _IPV4_COMPATIBLE and not address.is_loopback:
+                    raise ValueError
+                elif address in _WELL_KNOWN_NAT64:
+                    embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+                    if (
+                        self._scheme != "https"
+                        or embedded.is_unspecified
+                        or embedded.is_multicast
+                        or embedded.is_link_local
+                        or embedded.is_loopback
+                        or embedded in _METADATA
+                        or any(embedded in network for network in _PRIVATE_V4)
+                        or not embedded.is_global
+                    ):
+                        raise ValueError
+                    return
             local = address.is_loopback or (
                 any(address in network for network in _PRIVATE_V4)
                 if address.version == 4

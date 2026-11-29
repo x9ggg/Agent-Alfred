@@ -607,11 +607,7 @@ class RunRecorder:
                 assistant = reply
                 if assistant is None:
                     assistant = text_message("assistant", CONTROLLED_FAILURE_TEXT)
-                stored_text = self._redactor.redact_text(
-                    message_plain_text(assistant)
-                )
-                if stored_text != message_plain_text(assistant):
-                    assistant = text_message("assistant", stored_text)
+                assistant = self._redactor.redact_message(assistant)
                 _insert_log_message(
                     conn,
                     session_id=item.session_id,

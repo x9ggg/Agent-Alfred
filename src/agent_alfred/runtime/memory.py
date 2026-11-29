@@ -594,7 +594,10 @@ class RunMemory:
             captured = snapshot.for_retrieval_gate()
             try:
                 client = self._ledger_factory(self._factory.create(captured), captured)
-            except Exception:
+            except Exception as exc:
+                from agent_alfred.resource_rollback import raise_if_rollback_pending
+
+                raise_if_rollback_pending(exc)
                 fallback_reason = "model_unavailable"
         gate_deadline = started + self._settings.gate_model_budget_s
         if overall_abs is not None:
@@ -681,7 +684,10 @@ class RunMemory:
                 fallback_reason = "model_deadline"
             except OverallDeadlineExceeded:
                 fallback_reason = "model_deadline"
-            except Exception:
+            except Exception as exc:
+                from agent_alfred.resource_rollback import raise_if_rollback_pending
+
+                raise_if_rollback_pending(exc)
                 fallback_reason = (
                     "model_deadline"
                     if self._clock.monotonic() >= deadline

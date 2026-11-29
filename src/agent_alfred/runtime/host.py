@@ -757,9 +757,11 @@ class RuntimeHost:
         exports = TraceExports(self, state, trace_root)
         self.trace_exports = exports
         self._memory_service._projection_participants += (ExportProjection(),)
-        inner = self._memory_service._cleanup_port
-        if inner is not None:
-            self._memory_service._cleanup_port = ExportCleanupPort(exports, inner)
+        self._memory_service._cleanup_port = ExportCleanupPort(
+            exports, self._memory_service._cleanup_port
+        )
+        if self._memory_service._projection_inventory_evidence_id is None:
+            self._memory_service._projection_inventory_evidence_id = "trace-export-v1"
         notifier = self._memory_service._memory_notifier
         def notify(*args, **kwargs):
             exports.invalidate()
@@ -793,9 +795,13 @@ class RuntimeHost:
 
         self._store.transaction = transaction
         self._memory_service._projection_participants += (DiagnosticProjection(),)
-        inner = self._memory_service._cleanup_port
-        if inner is not None:
-            self._memory_service._cleanup_port = ConsoleCleanupPort(console, inner)
+        self._memory_service._cleanup_port = ConsoleCleanupPort(
+            console, self._memory_service._cleanup_port
+        )
+        if self._memory_service._projection_inventory_evidence_id is None:
+            self._memory_service._projection_inventory_evidence_id = (
+                "database-console-v1"
+            )
         notifier = self._memory_service._memory_notifier
 
         def notify(*args, **kwargs):
@@ -888,9 +894,11 @@ class RuntimeHost:
             if self._catalog_scheduler_obj is not None:
                 if not self._catalog_scheduler_obj.close():
                     return False
-            invalidate = getattr(self._factory, "invalidate_all", None)
-            if callable(invalidate) and not self._transport_close.complete(
-                invalidate, max(0.0, deadline - time.monotonic())
+            close_factory = getattr(self._factory, "close", None)
+            if not callable(close_factory):
+                close_factory = getattr(self._factory, "invalidate_all", None)
+            if callable(close_factory) and not self._transport_close.complete(
+                close_factory, max(0.0, deadline - time.monotonic())
             ):
                 return False
             if not self._fanout_closed:
@@ -1142,6 +1150,10 @@ class RuntimeHost:
                 previous.assignments.primary.endpoint_id,
                 result.assignments.primary.endpoint_id,
             }
+            if previous.assignments.retrieval_gate is not None:
+                affected.add(previous.assignments.retrieval_gate.endpoint_id)
+            if result.assignments.retrieval_gate is not None:
+                affected.add(result.assignments.retrieval_gate.endpoint_id)
         affected = set(affected)
         application_affected = affected | set(catalog_affected)
         # The durable revision now owns the definitions, even if application
@@ -1252,9 +1264,10 @@ class RuntimeHost:
                 t.name: previous.policy(t.name) for t in previous.declarations()
             }
             for name, available in self._integrations.policies(values).items():
-                policies[name] = replace(
-                    available, authorization=policies[name].authorization
-                )
+                if name in policies:
+                    policies[name] = replace(
+                        available, authorization=policies[name].authorization
+                    )
             for name, (key, _) in self._mcp.aliases.items():
                 if key in mcp_affected:
                     policies[name] = replace(
@@ -1560,10 +1573,12 @@ class RuntimeHost:
         raise BehaviourError("settings_invalid")
 
     def apply_settings(self, body: dict) -> dict:
-        from decimal import Decimal
-
+        from agent_alfred.endpoints import resolve_model
+        from agent_alfred.pricing import BILLING
+        from agent_alfred.runtime.model_settings import _decimal_field
         from agent_alfred.settings_commands import (
             assign,
+            is_assignable,
             pin,
             set_display_name,
             set_price_override,
@@ -1571,13 +1586,15 @@ class RuntimeHost:
             unpin,
         )
 
+        if type(body) is not dict:
+            raise ModelSettingsError("settings_invalid")
         op = body.get("op")
         expected = body.get("expected_revision")
         if type(expected) is not int:
             raise ModelSettingsError("settings_invalid")
         if op not in {"pin", "unpin", "style", "display", "price", "assign"}:
             raise ModelSettingsError("settings_invalid")
-        if type(body.get("endpoint_id")) is not str:
+        if type(body.get("endpoint_id")) is not str or not body["endpoint_id"].strip():
             raise ModelSettingsError("settings_invalid")
         if type(body.get("model_id")) is not str or not body["model_id"].strip():
             raise ModelSettingsError("settings_invalid")
@@ -1586,14 +1603,38 @@ class RuntimeHost:
             or body["wire_style_override"] not in {"openai", "anthropic"}
         ):
             raise ModelSettingsError("settings_invalid")
+        if op == "style":
+            wire_style = body.get("wire_style")
+            if type(wire_style) is not str or wire_style not in {"openai", "anthropic"}:
+                raise ModelSettingsError("settings_invalid")
+        if op == "display":
+            display_name = body.get("display_name")
+            if display_name is not None and type(display_name) is not str:
+                raise ModelSettingsError("settings_invalid")
+        if op == "price":
+            dimension = body.get("dimension")
+            if type(dimension) is not str or dimension not in {
+                name for name, _token in BILLING
+            }:
+                raise ModelSettingsError("settings_invalid")
+            raw = body.get("value")
+            price_value = None if raw is None else _decimal_field(raw)
+        else:
+            price_value = None
+        if op == "assign":
+            raw_slot = body.get("slot")
+            slot = "primary" if raw_slot is None else raw_slot
+            if type(slot) is not str or slot not in {"primary", "retrieval_gate"}:
+                raise ModelSettingsError("settings_invalid")
+        else:
+            slot = "primary"
 
         def transform(snapshot):
             endpoint_id = body.get("endpoint_id")
             model_id = body.get("model_id")
+            endpoints = self._endpoint_registry.rows(snapshot)
             if op in {"pin", "assign"}:
-                if endpoint_id not in {
-                    row.endpoint_id for row in self._endpoint_registry.rows(snapshot)
-                }:
+                if endpoint_id not in {row.endpoint_id for row in endpoints}:
                     code = (
                         "endpoint_deleted"
                         if any(
@@ -1611,12 +1652,50 @@ class RuntimeHost:
             if op == "unpin":
                 return unpin(snapshot, endpoint_id=endpoint_id, model_id=model_id)
             if op == "style":
-                return set_style(
+                updated = set_style(
                     snapshot,
                     endpoint_id=endpoint_id,
                     model_id=model_id,
                     wire_style=body["wire_style"],
                 )
+                assigned = {
+                    (
+                        updated.assignments.primary.endpoint_id,
+                        updated.assignments.primary.model_id,
+                    )
+                }
+                if updated.assignments.retrieval_gate is not None:
+                    assigned.add(
+                        (
+                            updated.assignments.retrieval_gate.endpoint_id,
+                            updated.assignments.retrieval_gate.model_id,
+                        )
+                    )
+                if (endpoint_id, model_id) in assigned:
+                    binding = self._endpoint_registry.resolve(
+                        endpoint_id,
+                        self._credential_env(),
+                        settings_snapshot=updated,
+                        advance=False,
+                    )
+                    updated_pin = updated.pin(endpoint_id, model_id)
+                    support = resolve_model(
+                        endpoint_id,
+                        model_id,
+                        wire_style_override=(
+                            None
+                            if updated_pin is None
+                            else updated_pin.wire_style_override
+                        ),
+                        endpoints=self._endpoint_registry.rows(updated),
+                        overrides=self._support_overrides,
+                        effective_generation=(
+                            None if binding is None else binding.effective_generation
+                        ),
+                    )
+                    if not is_assignable(updated_pin, support):
+                        raise ModelSettingsError("not_assignable")
+                return updated
             if op == "display":
                 return set_display_name(
                     snapshot,
@@ -1625,26 +1704,30 @@ class RuntimeHost:
                     display_name=body.get("display_name"),
                 )
             if op == "price":
-                raw = body.get("value")
-                value = None if raw is None else Decimal(str(raw))
                 return set_price_override(
                     snapshot,
                     endpoint_id=endpoint_id,
                     model_id=model_id,
                     dimension=body["dimension"],
-                    value=value,
+                    value=price_value,
                 )
             if op == "assign":
+                binding = self._endpoint_registry.resolve(
+                    endpoint_id,
+                    self._credential_env(),
+                    settings_snapshot=snapshot,
+                    advance=False,
+                )
                 return assign(
                     snapshot,
-                    slot=body.get("slot") or "primary",
+                    slot=slot,
                     endpoint_id=endpoint_id,
                     model_id=model_id,
-                    endpoints=self._endpoint_rows(),
+                    endpoints=endpoints,
                     support_overrides=self._support_overrides,
-                    effective_generation=self._endpoint_registry.resolve(
-                        endpoint_id, self._credential_env(), settings_snapshot=snapshot
-                    ).effective_generation,
+                    effective_generation=(
+                        None if binding is None else binding.effective_generation
+                    ),
                 )
             raise ModelSettingsError("settings_invalid")
 
@@ -1985,28 +2068,63 @@ class RuntimeHost:
             run_auth_probe,
         )
 
-        endpoint = next(
-            (row for row in self._endpoint_rows() if row.endpoint_id == endpoint_id),
-            None,
-        )
-        if endpoint is None:
-            raise AuthProbeRefused("unknown_endpoint", 404)
-        if endpoint.auth_probe is None:
-            raise AuthProbeRefused("auth_probe_unavailable", 400)
-        raw = None
-        env = self._credential_env()
-        value = env.get(endpoint.api_key_env)
-        if value is not None and value.strip():
-            raw = value
-        if raw is None:
-            raise AuthProbeRefused("endpoint_unconfigured", 409)
-        transport = self._auth_probe_transport or UrllibAuthProbeTransport()
+        with self._configuration_lock:
+            snapshot = (
+                None
+                if self._model_settings is None
+                else self._model_settings.snapshot()
+            )
+            endpoint = next(
+                (
+                    row
+                    for row in self._endpoint_registry.rows(snapshot)
+                    if row.endpoint_id == endpoint_id
+                ),
+                None,
+            )
+            if endpoint is None:
+                raise AuthProbeRefused("unknown_endpoint", 404)
+            if endpoint.auth_probe is None:
+                raise AuthProbeRefused("auth_probe_unavailable", 400)
+            env = self._credential_env()
+            binding = self._endpoint_registry.resolve(
+                endpoint.endpoint_id, env, settings_snapshot=snapshot, advance=False
+            )
+            raw = None
+            value = env.get(endpoint.api_key_env)
+            if value is not None and value.strip():
+                raw = value
+            if raw is None:
+                raise AuthProbeRefused("endpoint_unconfigured", 409)
+            started_generation = (
+                None if binding is None else binding.effective_generation
+            )
+            transport = self._auth_probe_transport or UrllibAuthProbeTransport()
         observed = run_auth_probe(
             endpoint, api_key=raw, transport=transport, clock=self._clock
         )
-        pool = getattr(self._factory, "transport_pool", None)
-        if pool is not None:
-            pool.store_observation(endpoint.endpoint_id, observed)
+        with self._configuration_lock:
+            current_snapshot = (
+                None
+                if self._model_settings is None
+                else self._model_settings.snapshot()
+            )
+            current = self._endpoint_registry.resolve(
+                endpoint.endpoint_id,
+                self._credential_env(),
+                settings_snapshot=current_snapshot,
+                advance=False,
+            )
+            if (
+                current is None
+                or current.effective_generation != started_generation
+                or self._endpoint_application_states.get(endpoint.endpoint_id)
+                == "not_applied"
+            ):
+                return
+            pool = getattr(self._factory, "transport_pool", None)
+            if pool is not None:
+                pool.store_observation(endpoint.endpoint_id, observed)
 
     def record_connection_observation(
         self, item, outcome: str, error: str | None
@@ -2085,7 +2203,9 @@ class RuntimeHost:
                 pool = VersionedTransportPool(lambda snapshot: snapshot)
                 transport = _NullCatalogTransport()
             else:
-                transport = self._catalog_transport or _UrllibCatalogTransport()
+                transport = self._catalog_transport or _CheckedBuiltinCatalogTransport(
+                    clock=self._clock
+                )
             self._catalog_scheduler_obj = CatalogScheduler(
                 clock=self._clock,
                 pool=pool,
@@ -3402,18 +3522,118 @@ class _NullCatalogTransport:
         raise RuntimeError("catalog_transport_unavailable")
 
 
-class _UrllibCatalogTransport:
+class _CheckedBuiltinCatalogTransport:
+    def __init__(self, *, clock, mock_transport=None, connector=None):
+        self._clock = clock
+        self._mock_transport = mock_transport
+        self._connector = connector
+
     def get(self, url, *, headers, timeout):
         import json
-        import urllib.error
-        import urllib.request
+        from urllib.parse import urlsplit
 
-        request = urllib.request.Request(url, headers=dict(headers), method="GET")
+        import httpx2
+
+        from agent_alfred.attempt_io import (
+            AttemptIOBudget,
+            ModelHTTPTransport,
+            bounded_http_io,
+        )
+        from agent_alfred.bounded_connect import BoundedConnector
+        from agent_alfred.catalog import CatalogFetchError
+        from agent_alfred.custom_catalog import MAX_CATALOG_BYTES, _ResponseSlot
+        from agent_alfred.custom_http import DestinationPolicy, _BorrowedTransport
+        from agent_alfred.resource_rollback import (
+            ResumableRollback,
+            capture_call_result,
+        )
+
+        parsed = urlsplit(url)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return {
-                    "status": response.status,
-                    "body": json.loads(response.read().decode("utf-8") or "{}"),
-                }
-        except urllib.error.HTTPError as exc:
-            return {"status": exc.code, "body": {}}
+            _ = parsed.port
+        except ValueError:
+            raise CatalogFetchError("invalid_catalog_url") from None
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+        ):
+            raise CatalogFetchError("invalid_catalog_url")
+        budget = AttemptIOBudget(self._clock, self._clock.monotonic() + timeout)
+        owner = ResumableRollback()
+        try:
+            if self._mock_transport is None:
+                raw = httpx2.HTTPTransport.__new__(httpx2.HTTPTransport)
+                owner.own(raw, lambda: raw.close() if hasattr(raw, "_pool") else None)
+                raw.__init__(verify=True, trust_env=False, retries=0)
+            else:
+                raw = _BorrowedTransport(self._mock_transport)
+                owner.own(raw)
+            guarded = ModelHTTPTransport(
+                raw,
+                connector=self._connector
+                or BoundedConnector(address_policy=DestinationPolicy("https")),
+                require_budget=True,
+            )
+            owner.own(guarded)
+            owner.transfer(raw)
+            http = httpx2.Client.__new__(httpx2.Client)
+            owner.own(
+                http, lambda: http.close() if hasattr(http, "_transport") else None
+            )
+            http.__init__(transport=guarded, trust_env=False, follow_redirects=False)
+            request_headers = {
+                k: v
+                for k, v in dict(headers).items()
+                if k.lower() != "accept-encoding"
+            }
+            request_headers["Accept-Encoding"] = "identity"
+            with bounded_http_io(budget):
+                budget.check()
+                slot = _ResponseSlot()
+                owner.own(slot)
+                request = http.build_request(
+                    "GET",
+                    url,
+                    headers=request_headers,
+                    timeout=budget.remaining(timeout),
+                )
+                capture_call_result(
+                    slot, "response", lambda: http.send(request, stream=True)
+                )
+                response = slot.response
+                slot.prepare()
+                status = response.status_code
+                if status != 200:
+                    slot.close()
+                    owner.transfer(slot)
+                    owner.close()
+                    return {"status": status, "body": {}}
+                if (
+                    response.headers.get("content-encoding", "identity")
+                    .strip()
+                    .lower()
+                    != "identity"
+                ):
+                    raise CatalogFetchError("catalog_encoding_unsupported")
+                body = bytearray()
+                for chunk in response.iter_raw(chunk_size=16 * 1024):
+                    budget.check()
+                    if len(body) + len(chunk) > MAX_CATALOG_BYTES:
+                        raise CatalogFetchError("catalog_too_large")
+                    body.extend(chunk)
+                budget.check()
+                slot.close()
+                owner.transfer(slot)
+                owner.close()
+            try:
+                decoded = json.loads(body.decode("utf-8") or "{}")
+            except ValueError, UnicodeError:
+                raise CatalogFetchError("invalid_catalog") from None
+            if not isinstance(decoded, dict):
+                raise CatalogFetchError("invalid_catalog")
+            return {"status": 200, "body": decoded}
+        except BaseException as exc:
+            owner.raise_failure(exc)

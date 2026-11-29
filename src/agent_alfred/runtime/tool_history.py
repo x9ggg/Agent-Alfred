@@ -14,6 +14,7 @@ from agent_alfred.managed_state import ManagedPathSecurityError, ManagedStateDir
 from agent_alfred.resource_rollback import ResumableRollback, RollbackSlot
 
 SEGMENT_BYTES = 256 * 1024
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 
 
 class HistoryError(ValueError):
@@ -253,6 +254,8 @@ class ToolHistory:
                 except FileNotFoundError:
                     raise HistoryError("artifact_missing") from None
                 before = artifact.stat()
+                if before.st_size > MAX_ARTIFACT_BYTES:
+                    raise HistoryError("history_resource_limit")
                 if (
                     before.st_size != content["bytes"]
                     or before.st_size != payload["original_bytes"]
@@ -332,6 +335,8 @@ class ToolHistory:
                 trace_before.st_mtime_ns,
             ):
                 raise HistoryError("trace_changed")
+            if projection in ("model", "audit"):
+                text = self.redactor.redact_text(text)
             end = offset + len(data)
             next_cursor = (
                 self._cursor({"target": target, "offset": end, "identity": identity})

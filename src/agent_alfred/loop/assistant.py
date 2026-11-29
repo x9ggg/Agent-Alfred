@@ -177,8 +177,9 @@ class Assistant:
             if on_step_started is not None:
                 on_step_started(lease)
             step_count = lease.step_index + 1
+            step_started = self._clock.monotonic()
             envelope = EventEnvelope(
-                ts=self._clock.monotonic(),
+                ts=step_started,
                 run_id=run_id,
                 session_id=session_id,
                 step_index=lease.step_index,
@@ -224,6 +225,7 @@ class Assistant:
             bind = events.bind_origin if events is not None else None
             if bind is not None:
                 bind(envelope)
+            deadline_exceeded = False
             try:
                 model_result = client.respond(
                     request,
@@ -231,15 +233,31 @@ class Assistant:
                     deadline=overall_abs,
                 )
             except OverallDeadlineExceeded:
+                deadline_exceeded = True
                 outcome = "failed"
                 reply = text_message("assistant", OVERALL_DEADLINE_TEXT)
                 error = "overall_deadline"
-                break
             finally:
                 if bind is not None:
                     bind(None)
                 if memory is not None:
                     memory.notify_inputs()
+            if deadline_exceeded:
+                if events is not None:
+                    events.emit(
+                        StepFinished(
+                            step_index=lease.step_index,
+                            stop_reason="error",
+                            duration_ms=_duration_ms(
+                                step_started, self._clock.monotonic()
+                            ),
+                        ),
+                        envelope,
+                    )
+                if tools is not None:
+                    note_not_sent(pending_tool_step)
+                    tools.stop_run(run_id, "overall_deadline")
+                break
             results.append(model_result)
             pending_tool_step = None
             stop_reason: StopReason = "error"
@@ -262,7 +280,9 @@ class Assistant:
                     StepFinished(
                         step_index=lease.step_index,
                         stop_reason=stop_reason,
-                        duration_ms=_duration_ms(started, self._clock.monotonic()),
+                        duration_ms=_duration_ms(
+                            step_started, self._clock.monotonic()
+                        ),
                     ),
                     envelope,
                 )
@@ -404,11 +424,17 @@ def tool_boundary_result(execution, call, remaining, tool_state):
             finalization_reason=boundary,
             not_executed_call_ids=remaining,
         )
+    first_text = (
+        execution.block.content[0].text
+        if execution.block.content
+        and isinstance(execution.block.content[0], TextBlock)
+        else ""
+    )
     reply = text_message(
         "assistant",
         "记忆删除已确认。"
         "操作回执："
-        + execution.block.content[0].text
+        + first_text
         + "。未执行调用："
         + ", ".join(remaining),
     )
@@ -416,12 +442,13 @@ def tool_boundary_result(execution, call, remaining, tool_state):
         operation_id = execution.operation_id
         if tool_state is not None:
             tool_state["file_operation_id"] = operation_id
+        op_label = operation_id or "未记录"
         reply = text_message(
             "assistant",
             "文件结果待核验。操作编号："
-            + operation_id
+            + op_label
             + "；恢复操作 "
-            + operation_id
+            + op_label
             + "；未执行调用："
             + ", ".join(remaining),
         )

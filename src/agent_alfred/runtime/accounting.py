@@ -21,6 +21,15 @@ TOKENS = (
     "output_tokens",
     "reasoning_tokens",
 )
+MAX_REPORTED_DIGITS = 4096
+
+
+def _valid_reported_decimal(amount: Decimal) -> bool:
+    if not amount.is_finite() or amount < 0:
+        return False
+    _, digits, exponent = amount.as_tuple()
+    integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
+    return integer_digits + max(-exponent, 0) <= MAX_REPORTED_DIGITS
 
 
 class AccountingError(ValueError):
@@ -108,7 +117,7 @@ def safe_attempt(raw, prices, at):
     if type(value) in (str, int):
         try:
             amount = Decimal(value)
-            if amount.is_finite() and amount >= 0:
+            if _valid_reported_decimal(amount):
                 safe["endpoint_reported_cost_usd"] = format(amount, "f")
         except InvalidOperation:
             pass
@@ -129,13 +138,24 @@ def safe_attempt(raw, prices, at):
     }
 
 
-def _decimal_add(left, right):
+def _decimal_add(left: Decimal, right: Decimal) -> Decimal:
+    left_adj = 0 if left.is_zero() else left.adjusted()
+    right_adj = 0 if right.is_zero() else right.adjusted()
+    left_exp = (
+        0
+        if left.is_zero() and left.as_tuple().exponent > 0
+        else left.as_tuple().exponent
+    )
+    right_exp = (
+        0
+        if right.is_zero() and right.as_tuple().exponent > 0
+        else right.as_tuple().exponent
+    )
+    prec = max(left_adj, right_adj, 0) - min(left_exp, right_exp, 0) + 2
+    if prec > MAX_REPORTED_DIGITS * 2 + 16:
+        raise ValueError("decimal_precision_exceeded")
     with localcontext() as context:
-        context.prec = (
-            max(left.adjusted(), right.adjusted(), 0)
-            - min(left.as_tuple().exponent, right.as_tuple().exponent, 0)
-            + 2
-        )
+        context.prec = prec
         return left + right
 
 
@@ -210,10 +230,14 @@ def summary(rows, *, cancelled=None):
             )
             if kind == "reported":
                 try:
-                    amount = Decimal(cost["units"])
+                    raw_units = cost["units"]
+                    if isinstance(raw_units, bool) or not isinstance(
+                        raw_units, (str, int, Decimal)
+                    ):
+                        raise ValueError("invalid_cost")
+                    amount = Decimal(raw_units)
                     if (
-                        not amount.is_finite()
-                        or amount < 0
+                        not _valid_reported_decimal(amount)
                         or not cost["service"]
                         or not cost["unit"]
                     ):
@@ -222,14 +246,7 @@ def summary(rows, *, cancelled=None):
                     previous = groups.get(key, Decimal(0))
                     # Service reports can carry more fractional places than the
                     # default Decimal context; totals must not silently round.
-                    with localcontext() as context:
-                        context.prec = max(
-                            previous.adjusted(), amount.adjusted(), 0
-                        ) - min(
-                            previous.as_tuple().exponent,
-                            amount.as_tuple().exponent, 0,
-                        ) + 2
-                        groups[key] = previous + amount
+                    groups[key] = _decimal_add(previous, amount)
                 except ValueError, TypeError, KeyError, InvalidOperation:
                     kind = "unknown"
             result["tool_cost_states"][

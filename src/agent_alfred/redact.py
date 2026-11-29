@@ -54,6 +54,18 @@ _SENSITIVE_KEYS = frozenset(
         "password",
         "secret",
         "access_token",
+        "x-api-key",
+        "x_api_key",
+        "api-key",
+        "apikey",
+        "refresh_token",
+        "id_token",
+        "client_secret",
+        "private_key",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "session_token",
     }
 )
 
@@ -91,12 +103,12 @@ class Redactor:
         self._lock = threading.RLock()
         self._on_change = on_change
         self._version = 1
-        if approved:
-            self._secrets = tuple(secret for secret in secrets if secret)
-        else:
-            self._secrets = tuple(
-                secret for secret in secrets if secret and len(secret) >= min_length
-            )
+        filtered = {
+            secret
+            for secret in secrets
+            if secret and (approved or len(secret) >= min_length)
+        }
+        self._secrets = tuple(sorted(filtered, key=lambda s: (-len(s), s)))
 
     @contextmanager
     def protection_guard(self):
@@ -125,7 +137,9 @@ class Redactor:
         changed = False
         with self._lock:
             if secret not in self._secrets:
-                self._secrets = (*self._secrets, secret)
+                self._secrets = tuple(
+                    sorted((*self._secrets, secret), key=lambda s: (-len(s), s))
+                )
                 self._version += 1
                 changed = True
         if changed and self._on_change is not None:
@@ -138,6 +152,9 @@ class Redactor:
             text = text.replace(secret, "***")
         return text
 
+    def redact_message(self, message: Message) -> Message:
+        return self._redact_value(message)
+
     def redact_jsonable(self, value: Any) -> Any:
         if value is None or isinstance(value, (int, float, bool, Decimal)):
             return value
@@ -148,10 +165,11 @@ class Redactor:
             for key, item in value.items():
                 name = str(key)
                 lowered = name.lower()
+                redacted_name = self.redact_text(name)
                 if lowered in _SENSITIVE_KEYS:
-                    out[name] = "***"
+                    out[redacted_name] = "***"
                 else:
-                    out[name] = self.redact_jsonable(item)
+                    out[redacted_name] = self.redact_jsonable(item)
             return out
         if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
             return [self.redact_jsonable(item) for item in value]
@@ -184,7 +202,14 @@ class Redactor:
             return value if text == value.text else replace(value, text=text)
         if isinstance(value, ThinkingBlock):
             text = self.redact_text(value.text)
-            return value if text == value.text else replace(value, text=text)
+            signature = (
+                self.redact_text(value.signature)
+                if isinstance(value.signature, str)
+                else value.signature
+            )
+            if text == value.text and signature == value.signature:
+                return value
+            return replace(value, text=text, signature=signature)
         if isinstance(value, RawToolArgumentFragment):
             return replace(
                 value,
@@ -210,12 +235,16 @@ class Redactor:
             return value if raw == value.raw else replace(value, raw=raw)
         if isinstance(value, ModelError):
             excerpt = value.body_excerpt
-            if excerpt is None:
+            redacted_excerpt = (
+                self.redact_text(excerpt) if isinstance(excerpt, str) else excerpt
+            )
+            code = value.code
+            redacted_code = self.redact_text(code) if isinstance(code, str) else code
+            if redacted_excerpt == excerpt and redacted_code == code:
                 return value
-            redacted = self.redact_text(excerpt)
-            if redacted == excerpt:
-                return value
-            return replace(value, body_excerpt=redacted)
+            return replace(
+                value, body_excerpt=redacted_excerpt, code=redacted_code
+            )
         if is_dataclass(value) and not isinstance(value, type):
             updates: dict[str, Any] = {}
             for field in fields(value):

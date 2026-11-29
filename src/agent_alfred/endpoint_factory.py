@@ -180,6 +180,7 @@ class EndpointClientFactory:
             stream_type = Stream[RawMessageStreamEvent]
             options["auth_token"] = None
         try:
+            owns_http = custom or self._http_client is None
             if custom:
                 # Own the SDK shell before __init__ can fail after accepting
                 # the pre-owned HTTP client. Its close is borrowed here; the
@@ -193,19 +194,28 @@ class EndpointClientFactory:
                 # explicit key. Clear that input before any request builds.
                 sdk._custom_headers = {}
             else:
-                sdk = sdk_type(**options)
+                sdk = sdk_type.__new__(sdk_type)
+                if owns_http:
+                    owner.rollback.own(
+                        sdk, lambda: sdk.close() if hasattr(sdk, "_client") else None
+                    )
+                sdk.__init__(**options)
             client = _RouteClient(
                 sdk,
                 route,
                 response_type,
                 stream_type,
-                owns_http=custom or self._http_client is None,
+                owns_http=owns_http,
                 install_boundary=install_http_boundary,
             )
             http = options.get("http_client")
             owner.publish(
                 client,
-                parts=(sdk, http, http._transport) if custom else (),
+                parts=(
+                    (sdk, http, http._transport)
+                    if custom
+                    else ((sdk,) if owns_http else ())
+                ),
             )
             return client
         except BaseException as failure:

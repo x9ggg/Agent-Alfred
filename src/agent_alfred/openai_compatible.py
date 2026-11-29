@@ -400,7 +400,12 @@ def _usage_from_sdk(usage: Any) -> Usage:
     if hit is None:
         hit = _field(details, "cached_tokens")
     if miss is None and prompt is not None and hit is not None:
-        miss = prompt - hit
+        if prompt >= 0 and hit >= 0 and prompt >= hit:
+            miss = prompt - hit
+        else:
+            miss = None
+    elif miss is not None and miss < 0:
+        miss = None
     ticks = _field(usage, "cost_in_usd_ticks")
     return Usage(
         total_input_tokens=prompt,

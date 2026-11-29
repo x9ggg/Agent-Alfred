@@ -56,6 +56,7 @@ def validate_declarations(declarations):
 
 
 MAX_REPORTED_DIGITS = 4096
+MAX_RETRY_AFTER_S = 3600
 
 
 def valid_number(value):
@@ -237,11 +238,11 @@ class Integrations:
                             parsedate_to_datetime(raw) - self.clock.wall_utc()
                         ).total_seconds(),
                     )
-            if not math.isfinite(seconds):
+            if not math.isfinite(seconds) or seconds < 0:
                 seconds = default
         except TypeError, ValueError, OverflowError:
             seconds = default
-        return self.clock.monotonic() + seconds
+        return self.clock.monotonic() + min(seconds, MAX_RETRY_AFTER_S)
 
     def _date(self, deadline):
         if deadline <= self.clock.monotonic():
@@ -305,7 +306,7 @@ class Integrations:
                 )
             return rows
 
-    def _observe(self, response, via, error=None):
+    def _observe(self, response, via, error=None, *, expected_revision=None):
         with self.lock:
             status = response.status
             reason = error or response.error
@@ -318,9 +319,6 @@ class Integrations:
                 reason = "probe_rate_limited" if via == "auth_probe" else "rate_limited"
                 if via == "auth_probe":
                     state = "configured_untested"
-                    self.probe_cooldown = self._retry(response.retry_after, 600)
-                else:
-                    self.search_cooldown = self._retry(response.retry_after, 60)
             elif status != 200 and status is not None:
                 reason = {
                     401: "authentication_failed",
@@ -330,6 +328,13 @@ class Integrations:
                 }.get(
                     status, "redirect_refused" if 300 <= status < 400 else "http_status"
                 )
+            if expected_revision is not None and self.revision != expected_revision:
+                return reason
+            if status == 429:
+                if via == "auth_probe":
+                    self.probe_cooldown = self._retry(response.retry_after, 600)
+                else:
+                    self.search_cooldown = self._retry(response.retry_after, 60)
             self.revision += 1
             attempt = {
                 "state": state,
@@ -347,42 +352,49 @@ class Integrations:
             return reason
 
     def probe(self):
-        now = self.clock.monotonic()
-        if self.availability(TAVILY) != "configured":
-            return
-        if now < max(self.cache_until, self.probe_cooldown):
-            return
-        while self.probes and self.probes[0] <= now - 600:
-            self.probes.popleft()
-        if len(self.probes) >= 10:
-            return
-        self.probes.append(now)
+        with self.lock:
+            now = self.clock.monotonic()
+            if self.availability(TAVILY) != "configured":
+                return
+            if now < max(self.cache_until, self.probe_cooldown):
+                return
+            while self.probes and self.probes[0] <= now - 600:
+                self.probes.popleft()
+            if len(self.probes) >= 10:
+                return
+            self.probes.append(now)
+            api_key = self.key
+            started_revision = self.revision
         response = self.transport.request(
-            "/usage", self.key, None, deadline=now + 5, monotonic=self.clock.monotonic
+            "/usage", api_key, None, deadline=now + 5, monotonic=self.clock.monotonic
         )
         data = response.data
         valid = isinstance(data, dict) and any(
             isinstance(data.get(k), dict) for k in ("key", "account")
         )
-        reason = self._observe(
-            response,
-            "auth_probe",
-            "protocol_error"
-            if response.status == 200 and not valid and not response.error
-            else None,
-        )
-        if response.status == 200 and valid and not response.error:
-            balances = {
-                scope: {
-                    k: format(Decimal(v), "f")
-                    for k, v in data[scope].items()
-                    if k in ("plan_usage", "plan_limit") and valid_number(v)
+        with self.lock:
+            if self.revision != started_revision:
+                return
+            reason = self._observe(
+                response,
+                "auth_probe",
+                "protocol_error"
+                if response.status == 200 and not valid and not response.error
+                else None,
+                expected_revision=started_revision,
+            )
+            if response.status == 200 and valid and not response.error:
+                balances = {
+                    scope: {
+                        k: format(Decimal(v), "f")
+                        for k, v in data[scope].items()
+                        if k in ("plan_usage", "plan_limit") and valid_number(v)
+                    }
+                    for scope in ("key", "account")
+                    if isinstance(data.get(scope), dict)
                 }
-                for scope in ("key", "account")
-                if isinstance(data.get(scope), dict)
-            }
-            self.observation = {**self.observation, "balances": balances}
-        self.cache_until = self.clock.monotonic() + (60 if reason is None else 30)
+                self.observation = {**self.observation, "balances": balances}
+            self.cache_until = self.clock.monotonic() + (60 if reason is None else 30)
 
     def search(self, args, context):
         from agent_alfred.tools import NotSentCost
@@ -394,17 +406,16 @@ class Integrations:
                 (TextBlock("query must contain non-whitespace text."),),
                 cost=NotSentCost(),
             )
-        if self.clock.monotonic() < self.search_cooldown:
-            return ToolFailure(
-                "unavailable",
-                (
-                    TextBlock(
-                        "rate_limited; retry_at="
-                        + str(self._date(self.search_cooldown))
-                    ),
-                ),
-                cost=NotSentCost(),
-            )
+        with self.lock:
+            if self.clock.monotonic() < self.search_cooldown:
+                retry_at = str(self._date(self.search_cooldown))
+                return ToolFailure(
+                    "unavailable",
+                    (TextBlock("rate_limited; retry_at=" + retry_at),),
+                    cost=NotSentCost(),
+                )
+            api_key = self.key
+            started_revision = self.revision
         payload = {
             "query": query,
             "max_results": args.get("max_results", 5),
@@ -418,7 +429,7 @@ class Integrations:
         }
         response = self.transport.request(
             "/search",
-            self.key,
+            api_key,
             payload,
             deadline=min(context.deadline, self.clock.monotonic() + 10),
             monotonic=self.clock.monotonic,
@@ -440,7 +451,9 @@ class Integrations:
                 projected = search_result(data, payload["max_results"])
             except ValueError:
                 error = "protocol_error"
-        reason = self._observe(response, "real_run", error)
+        reason = self._observe(
+            response, "real_run", error, expected_revision=started_revision
+        )
         if projected is not None:
             return ToolSuccess(
                 (TextBlock(json.dumps(projected, ensure_ascii=False)),), cost=cost

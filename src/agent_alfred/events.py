@@ -1033,7 +1033,8 @@ class FanOutSink:
     ) -> SequencedEvent:
         if envelope is None:
             envelope = self._bound_envelope(payload)
-        self._last_envelope[envelope.run_id] = envelope
+        with self._lock:
+            self._last_envelope[envelope.run_id] = envelope
         trace_policy: TracePolicy = payload.trace_policy
         unsequenced = UnsequencedEvent(
             event_id=self._event_id_factory(),
@@ -1787,22 +1788,32 @@ class FanOutSink:
         """Wait on flush_at_run_end sinks. Missing/failed/exception => incomplete."""
         reasons: list[str] = []
         if run_id is not None:
-            reasons.extend(self._persist_lost.get(run_id, ()))
+            with self._lock:
+                reasons.extend(self._persist_lost.get(run_id, ()))
         try:
-            critical = [sink for sink in self._sinks if sink.flush_at_run_end]
+            with self._lock:
+                critical = [sink for sink in self._sinks if sink.flush_at_run_end]
             if not critical:
                 # Nobody behind this FanOut promises durability, so "flushed" is
                 # not a word the barrier is allowed to say. Fail closed.
                 reasons.append("no flush_at_run_end sink")
+            control: BaseException | None = None
             for sink in critical:
                 try:
                     # The finishing Run scopes a durability-critical sink's
                     # barrier, so it settles exactly that Run's state.
                     result = sink.flush(run_id)
+                except Exception as exc:
+                    reasons.append(
+                        f"{sink.name} flush raised {type(exc).__name__}"
+                    )
+                    continue
                 except BaseException as exc:
                     reasons.append(
                         f"{sink.name} flush raised {type(exc).__name__}"
                     )
+                    if control is None:
+                        control = exc
                     continue
                 if not isinstance(result, BarrierFlushResult):
                     reasons.append(f"{sink.name} returned {type(result).__name__}")
@@ -1825,8 +1836,10 @@ class FanOutSink:
                         reason = self._redactor.redact_text(reason)
                     except Exception:
                         reason = "trace_incomplete"
+                with self._lock:
+                    last_envelope = self._last_envelope.get(run_id or "")
                 envelope = (
-                    self._last_envelope.get(run_id or "")
+                    last_envelope
                     or self._origin
                     or EventEnvelope(
                         ts=0.0,
@@ -1839,12 +1852,18 @@ class FanOutSink:
                 )
                 if run_id:
                     envelope = replace(envelope, run_id=run_id)
-                self._emit_notice(
-                    envelope,
-                    code="trace_incomplete",
-                    level="error",
-                    detail=(("reason", reason),),
-                )
+                try:
+                    self._emit_notice(
+                        envelope,
+                        code="trace_incomplete",
+                        level="error",
+                        detail=(("reason", reason),),
+                    )
+                except Exception:
+                    if control is None:
+                        raise
+            if control is not None:
+                raise control
             return incomplete, reason
         finally:
             if run_id is not None:

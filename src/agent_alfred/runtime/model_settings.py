@@ -150,7 +150,34 @@ def _ref_key(ref: ModelRef) -> tuple[str, str]:
     return (ref.endpoint_id, ref.model_id)
 
 
+def _validate_pin_record(pin: object) -> None:
+    if not isinstance(pin, PinRecord):
+        raise ModelSettingsError("settings_invalid")
+    if type(pin.endpoint_id) is not str or not pin.endpoint_id.strip():
+        raise ModelSettingsError("settings_invalid")
+    if type(pin.model_id) is not str or not pin.model_id.strip():
+        raise ModelSettingsError("settings_invalid")
+    if pin.wire_style_override is not None and (
+        type(pin.wire_style_override) is not str
+        or pin.wire_style_override not in {"openai", "anthropic"}
+    ):
+        raise ModelSettingsError("settings_invalid")
+    if pin.display_name is not None and type(pin.display_name) is not str:
+        raise ModelSettingsError("settings_invalid")
+    if pin.price_override is not None:
+        if not isinstance(pin.price_override, UserPriceOverride):
+            raise ModelSettingsError("settings_invalid")
+        for dimension, _token in BILLING:
+            value = pin.price_override.explicit(dimension)
+            if value is not None and (
+                type(value) is not Decimal or not value.is_finite() or value < 0
+            ):
+                raise ModelSettingsError("settings_invalid")
+
+
 def _validate_snapshot(snapshot: ModelSettingsSnapshot) -> None:
+    for pin in snapshot.pins:
+        _validate_pin_record(pin)
     keys = _pin_keys(snapshot.pins)
     if len(keys) != len(snapshot.pins):
         raise ModelSettingsError("settings_invalid")
@@ -162,9 +189,20 @@ def _validate_snapshot(snapshot: ModelSettingsSnapshot) -> None:
     try:
         for row in (*snapshot.custom_endpoints, *snapshot.deleted_endpoints):
             custom_endpoint_id(row.endpoint_id)
+            if type(row.endpoint_revision) is not int or row.endpoint_revision < 1:
+                raise ModelSettingsError("settings_invalid")
+        for row in snapshot.custom_endpoints:
+            if parse_definition(row.definition.public()) != row.definition:
+                raise ModelSettingsError("settings_invalid")
         for row in snapshot.create_receipts:
             custom_endpoint_id(row.endpoint_id)
             create_request_id(row.request_id)
+            if (
+                type(row.definition_fingerprint) is not str
+                or len(row.definition_fingerprint) != 64
+                or any(c not in "0123456789abcdef" for c in row.definition_fingerprint)
+            ):
+                raise ModelSettingsError("settings_invalid")
     except InvalidEndpointDefinition as exc:
         raise ModelSettingsError("settings_invalid") from exc
     active = [row.endpoint_id for row in snapshot.custom_endpoints]
@@ -181,24 +219,6 @@ def _validate_snapshot(snapshot: ModelSettingsSnapshot) -> None:
         raise ModelSettingsError("settings_invalid")
     if any(pin.endpoint_id in deleted for pin in snapshot.pins):
         raise ModelSettingsError("settings_invalid")
-    try:
-        for row in (*snapshot.custom_endpoints, *snapshot.deleted_endpoints):
-            custom_endpoint_id(row.endpoint_id)
-            if type(row.endpoint_revision) is not int or row.endpoint_revision < 1:
-                raise ModelSettingsError("settings_invalid")
-        for row in snapshot.custom_endpoints:
-            if parse_definition(row.definition.public()) != row.definition:
-                raise ModelSettingsError("settings_invalid")
-        for row in snapshot.create_receipts:
-            create_request_id(row.request_id)
-            if (
-                type(row.definition_fingerprint) is not str
-                or len(row.definition_fingerprint) != 64
-                or any(c not in "0123456789abcdef" for c in row.definition_fingerprint)
-            ):
-                raise ModelSettingsError("settings_invalid")
-    except InvalidEndpointDefinition as exc:
-        raise ModelSettingsError("settings_invalid") from exc
 
 
 def _decimal_field(raw: object) -> Decimal:
@@ -208,7 +228,7 @@ def _decimal_field(raw: object) -> Decimal:
         value = Decimal(raw)
     except (InvalidOperation, ValueError) as exc:
         raise ModelSettingsError("settings_invalid") from exc
-    if value < 0 or not value.is_finite():
+    if not value.is_finite() or value < 0:
         raise ModelSettingsError("settings_invalid")
     return value
 

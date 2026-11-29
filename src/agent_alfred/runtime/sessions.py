@@ -480,12 +480,24 @@ def _run_messages(
             source=source,
             created_at=created_at,
             run_id=run_id,
-            telemetry=None if telemetry is None else json.loads(telemetry),
+            telemetry=_redacted_telemetry(telemetry, redactor),
             message_anchor=message_anchor(session_id, "runs", row_id),
         )
         for (role, content, source, telemetry, created_at,
              run_id, row_id, session_id) in rows
     ]
+
+
+def _redacted_telemetry(raw: str | None, redactor: Redactor) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError, TypeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return redactor.redact_jsonable(parsed)
 
 
 def _redacted_json(content: str, redactor: Redactor) -> Any:
@@ -525,6 +537,6 @@ def _historic_message(row, redactor: Redactor, *, session_id: str) -> SessionMes
         source=source,
         created_at=created_at,
         run_id=run_id,
-        telemetry=None if telemetry is None else json.loads(telemetry),
+        telemetry=_redacted_telemetry(telemetry, redactor),
         message_anchor=message_anchor(session_id, "historic", row_id),
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -106,6 +107,7 @@ class StaticPriceBook:
         return cls(tomllib.loads(path.read_text()))
 
     @classmethod
+    @lru_cache(maxsize=1)
     def packaged(cls) -> StaticPriceBook:
         resource = files("agent_alfred.data").joinpath("prices.toml")
         return cls(tomllib.loads(resource.read_text(encoding="utf-8")))
@@ -150,7 +152,16 @@ def project_cost(
             exact["computed_at"] = computed_at
         return exact
 
-    tokens = {dim: _token(usage.get(key)) for dim, key in BILLING}
+    tokens: dict[str, int | None] = {}
+    for dim, key in BILLING:
+        raw_token = usage.get(key)
+        if raw_token is None:
+            tokens[dim] = None
+            continue
+        parsed_token = _token(raw_token)
+        if parsed_token is None:
+            return {"state": "unknown"}
+        tokens[dim] = parsed_token
     if not _input_allocated(usage.get("total_input_tokens"), tokens):
         return {"state": "unknown"}
     if any(tokens[dim] is None for dim in NECESSARY):
@@ -165,7 +176,7 @@ def project_cost(
         if count is None or count == 0:
             continue
         quote = prices.quote(endpoint_id, model_id, dim)
-        if quote is None:
+        if quote is None or not quote.unit_price.is_finite() or quote.unit_price < 0:
             return {"state": "unknown"}
         amount = Decimal(count) * quote.unit_price / PER_MILLION
         total += amount
@@ -195,23 +206,38 @@ def project_cost(
 
 
 def _reported_amount(value: object) -> Decimal | None:
+    if isinstance(value, bool) or value is None:
+        return None
     try:
         amount = Decimal(str(value))
     except InvalidOperation:
         return None
-    if amount.is_finite() and amount >= 0:
-        return amount
-    return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    _, digits, exponent = amount.as_tuple()
+    integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
+    if integer_digits + max(-exponent, 0) > 4096:
+        return None
+    return amount
 
 
 def _token(value: object) -> int | None:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-    return int(value)
+    try:
+        count = int(value)
+    except ValueError, TypeError:
+        return None
+    if count < 0:
+        return None
+    return count
 
 
 def _input_allocated(total: object, tokens: dict[str, int | None]) -> bool:
     if total is None:
         return True
+    total_count = _token(total)
+    if total_count is None:
+        return False
     accounted = sum(tokens[dim] or 0 for dim in INPUT_DIMS if tokens[dim] is not None)
-    return accounted == int(total)
+    return accounted == total_count

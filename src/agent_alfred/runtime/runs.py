@@ -905,14 +905,22 @@ def _mainbar_pair(conn, row: _MainBarRunRow, redactor: Redactor) -> MainBarRunPa
         "SELECT id FROM agent_log WHERE run_id=? AND session_id=? ORDER BY id LIMIT 1",
         (row.run_id, row.session_id),
     ).fetchone()
+    aggregation = None
+    if telemetry and telemetry[0]:
+        try:
+            parsed = json.loads(telemetry[0])
+        except ValueError, TypeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            memory = parsed.get("memory")
+            if isinstance(memory, dict) and "aggregation" in memory:
+                aggregation = redactor.redact_jsonable(memory.get("aggregation"))
     return MainBarRunPair(
         message_anchor=_message_anchor(row.session_id, "runs", anchor_row[0])
         if anchor_row
         else None,
         no_reply=bool(telemetry and intentional_no_reply(telemetry[0])),
-        aggregation=json.loads(telemetry[0]).get("memory", {}).get("aggregation")
-        if telemetry and telemetry[0]
-        else None,
+        aggregation=aggregation,
         skill_notice=_notice_from_telemetry(telemetry[0], redactor)
         if telemetry
         else None,

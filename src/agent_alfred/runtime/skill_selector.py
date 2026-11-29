@@ -47,7 +47,10 @@ def select_skills(memory, listing, entries, budget, working_memory, overall_abs)
         captured = snapshot.for_retrieval_gate()
         try:
             client = memory._ledger_factory(memory._factory.create(captured), captured)
-        except Exception:
+        except Exception as exc:
+            from agent_alfred.resource_rollback import raise_if_rollback_pending
+
+            raise_if_rollback_pending(exc)
             memory._check_input_deadline(None)
             return (), "model_unavailable"
     memory._check_input_deadline(None)

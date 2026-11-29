@@ -15,6 +15,7 @@ CatalogHealth = Literal["unfetched", "fresh", "stale", "unavailable"]
 SUCCESS_TTL_S = 5 * 60
 FAILURE_TTL_S = 60
 CATALOG_TIMEOUT_S = 10.0
+MAX_CATALOG_PAGES = 100
 ANTHROPIC_VERSION = "2023-06-01"
 
 
@@ -143,7 +144,11 @@ def _fetch(endpoint, *, api_key, transport) -> dict[str, Any]:
     prices: dict[str, dict[str, PriceQuote]] = {}
     after = None
     seen_cursors = set()
+    pages = 0
     while True:
+        pages += 1
+        if pages > MAX_CATALOG_PAGES:
+            raise CatalogFetchError("catalog_too_many_pages")
         page_url = url if after is None else _with_after(url, after)
         response = transport.get(
             page_url, headers=headers, timeout=CATALOG_TIMEOUT_S
@@ -174,6 +179,23 @@ def _fetch(endpoint, *, api_key, transport) -> dict[str, Any]:
     return {"models": tuple(models), "prices": prices}
 
 
+def _parse_context_length(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            return None
+        return parsed if parsed >= 0 else None
+    return None
+
+
 def parse_catalog_page(
     body: Mapping[str, Any],
 ) -> tuple[list[CatalogModel], dict[str, dict[str, PriceQuote]], str | None]:
@@ -195,11 +217,14 @@ def parse_catalog_page(
             tools = bool(caps["tools"])
         elif "tool_call" in row:
             tools = bool(row["tool_call"])
+        display = row.get("display_name") or row.get("name")
+        if display is not None and not isinstance(display, str):
+            display = None
         models.append(
             CatalogModel(
                 model_id=model_id,
-                display_name=row.get("display_name") or row.get("name"),
-                context_length=int(context) if context is not None else None,
+                display_name=display,
+                context_length=_parse_context_length(context),
                 tools=tools,
             )
         )
@@ -216,12 +241,20 @@ def remember_price(row: Mapping[str, Any]) -> dict[str, PriceQuote] | None:
     pricing = row.get("pricing")
     quotes: dict[str, PriceQuote] = {}
     if isinstance(pricing, Mapping) and "prompt" in pricing and "completion" in pricing:
-        quotes["uncached_input"] = _catalog_quote(pricing["prompt"])
-        quotes["output"] = _catalog_quote(pricing["completion"])
+        prompt_quote = _catalog_quote(pricing["prompt"])
+        completion_quote = _catalog_quote(pricing["completion"])
+        if prompt_quote is None or completion_quote is None:
+            return None
+        quotes["uncached_input"] = prompt_quote
+        quotes["output"] = completion_quote
         if "cache_read" in pricing:
-            quotes["cache_read"] = _catalog_quote(pricing["cache_read"])
+            cache_read = _catalog_quote(pricing["cache_read"])
+            if cache_read is not None:
+                quotes["cache_read"] = cache_read
         if "cache_write" in pricing:
-            quotes["cache_write"] = _catalog_quote(pricing["cache_write"])
+            cache_write = _catalog_quote(pricing["cache_write"])
+            if cache_write is not None:
+                quotes["cache_write"] = cache_write
         return quotes
     native = _xai_quotes(row)
     return native or None
@@ -232,32 +265,59 @@ def _xai_quotes(row: Mapping[str, Any]) -> dict[str, PriceQuote] | None:
     completion = row.get("completion_text_token_price")
     if prompt is None or completion is None:
         return None
+    prompt_usd = _cents_per_1e8_to_usd_per_million(prompt)
+    completion_usd = _cents_per_1e8_to_usd_per_million(completion)
+    if prompt_usd is None or completion_usd is None:
+        return None
+    prompt_quote = _catalog_quote(prompt_usd)
+    completion_quote = _catalog_quote(completion_usd)
+    if prompt_quote is None or completion_quote is None:
+        return None
     quotes = {
-        "uncached_input": _catalog_quote(_cents_per_1e8_to_usd_per_million(prompt)),
-        "output": _catalog_quote(_cents_per_1e8_to_usd_per_million(completion)),
+        "uncached_input": prompt_quote,
+        "output": completion_quote,
     }
-    cached = row.get("cached_prompt_text_token_price") or row.get(
-        "prompt_cache_read_token_price"
-    )
+    cached = row.get("cached_prompt_text_token_price")
+    if cached is None:
+        cached = row.get("prompt_cache_read_token_price")
     if cached is not None:
-        quotes["cache_read"] = _catalog_quote(
-            _cents_per_1e8_to_usd_per_million(cached)
-        )
+        cached_usd = _cents_per_1e8_to_usd_per_million(cached)
+        if cached_usd is not None:
+            cached_quote = _catalog_quote(cached_usd)
+            if cached_quote is not None:
+                quotes["cache_read"] = cached_quote
     return quotes
+
+
+def _parse_non_negative_decimal(value: object):
+    from decimal import Decimal, InvalidOperation
+
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        return None
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation, ValueError:
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    return amount
 
 
 def _cents_per_1e8_to_usd_per_million(value: object):
     from decimal import Decimal
 
-    cents = Decimal(str(value))
+    cents = _parse_non_negative_decimal(value)
+    if cents is None:
+        return None
     return cents / Decimal("10000")
 
 
-def _catalog_quote(unit_price) -> PriceQuote:
-    from decimal import Decimal
-
+def _catalog_quote(unit_price) -> PriceQuote | None:
+    amount = _parse_non_negative_decimal(unit_price)
+    if amount is None:
+        return None
     return PriceQuote(
-        unit_price=Decimal(str(unit_price)),
+        unit_price=amount,
         source="catalog",
         stale=False,
     )

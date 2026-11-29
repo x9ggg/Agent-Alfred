@@ -170,7 +170,14 @@ def read_path(store, redactor, run_id, trace_root, service_id, read_at, live=Non
         pruned = conn.execute(
             "SELECT prune_reason FROM trace_prunes WHERE run_id=?", (run_id,)
         ).fetchone()
-    telemetry = json.loads(row[2]) if row[2] else {}
+    telemetry = {}
+    if row[2]:
+        try:
+            parsed = json.loads(row[2])
+            if isinstance(parsed, dict):
+                telemetry = parsed
+        except ValueError, TypeError:
+            telemetry = {}
     run = dict(
         phase=row[0], outcome=row[1], recording_state="recorded" if row[2] else None
     )
@@ -224,9 +231,15 @@ def read_path(store, redactor, run_id, trace_root, service_id, read_at, live=Non
 
 
 def summary(telemetry):
-    memory = telemetry.get("memory", {})
-    routing = memory.get("routing", {})
-    aggregation = memory.get("aggregation", {})
+    memory = telemetry.get("memory") if isinstance(telemetry, dict) else None
+    if not isinstance(memory, dict):
+        memory = {}
+    routing = memory.get("routing")
+    if not isinstance(routing, dict):
+        routing = {}
+    aggregation = memory.get("aggregation")
+    if not isinstance(aggregation, dict):
+        aggregation = {}
     return dict(
         graph=memory.get("graph", {}).get("result"),
         fallback=routing.get("fallback"),

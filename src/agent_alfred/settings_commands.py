@@ -48,6 +48,17 @@ def pin(
     display_name: str | None = None,
     price_override: UserPriceOverride | None = None,
 ) -> ModelSettingsSnapshot:
+    if type(endpoint_id) is not str or not endpoint_id.strip():
+        raise ModelSettingsError("settings_invalid")
+    if type(model_id) is not str or not model_id.strip():
+        raise ModelSettingsError("settings_invalid")
+    if wire_style_override is not None and (
+        type(wire_style_override) is not str
+        or wire_style_override not in IMPLEMENTED_STYLES
+    ):
+        raise ModelSettingsError("settings_invalid")
+    if display_name is not None and type(display_name) is not str:
+        raise ModelSettingsError("settings_invalid")
     existing = snapshot.pin(endpoint_id, model_id)
     record = PinRecord(
         endpoint_id,
@@ -88,6 +99,8 @@ def set_style(
     model_id: str,
     wire_style: str,
 ) -> ModelSettingsSnapshot:
+    if type(wire_style) is not str or wire_style not in IMPLEMENTED_STYLES:
+        raise ModelSettingsError("settings_invalid")
     if snapshot.pin(endpoint_id, model_id) is None:
         raise ModelSettingsError("not_pinned")
     return pin(
@@ -105,6 +118,8 @@ def set_display_name(
     model_id: str,
     display_name: str | None,
 ) -> ModelSettingsSnapshot:
+    if display_name is not None and type(display_name) is not str:
+        raise ModelSettingsError("settings_invalid")
     if snapshot.pin(endpoint_id, model_id) is None:
         raise ModelSettingsError("not_pinned")
     return replace(
@@ -126,7 +141,13 @@ def set_price_override(
     dimension: str,
     value: Decimal | None,
 ) -> ModelSettingsSnapshot:
-    if dimension not in {name for name, _token in BILLING}:
+    if type(dimension) is not str or dimension not in {
+        name for name, _token in BILLING
+    }:
+        raise ModelSettingsError("settings_invalid")
+    if value is not None and (
+        type(value) is not Decimal or not value.is_finite() or value < 0
+    ):
         raise ModelSettingsError("settings_invalid")
     current = snapshot.pin(endpoint_id, model_id)
     if current is None:

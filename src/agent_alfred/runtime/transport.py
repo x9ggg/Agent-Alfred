@@ -52,8 +52,10 @@ class VersionedTransportPool:
             existing = self._clients.get(key)
             if existing is not None:
                 return existing
-            same_version = any(item[:2] == key[:2] for item in self._clients)
-            if not same_version:
+            has_different_version = any(
+                item[0] == endpoint_id and item[1] != version for item in self._clients
+            )
+            if has_different_version:
                 self._retire(endpoint_id)
                 self._bump_catalog_epoch(endpoint_id)
                 self._observation.pop(endpoint_id, None)

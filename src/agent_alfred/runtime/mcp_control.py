@@ -82,14 +82,15 @@ class MCPControl:
         refusal = self.host.try_begin_mutation(owner=owner)
         if refusal:
             return {"error": {"code": refusal}}
+        started: list[threading.Thread] = []
         try:
-            with self.lock:
-                return self.accept(body, owner)
+            with self.host._configuration_lock, self.lock:
+                return self.accept(body, owner, _started=started)
         finally:
+            started_thread = started[0] if started else None
             if (
-                self.thread is None
-                or getattr(self.thread, "mcp_owner", None) is not owner
-                or not thread_start_effect_happened(self.thread)
+                started_thread is None
+                or not thread_start_effect_happened(started_thread)
             ):
                 with self.lock:
                     record = self.records.get(body["operation_id"])
@@ -98,7 +99,7 @@ class MCPControl:
                         record["done"].set()
                 self.host.end_mutation(owner=owner)
 
-    def accept(self, body, owner):
+    def accept(self, body, owner, *, _started=None):
         try:
             state = (
                 self.host.process_instance_id,
@@ -157,6 +158,8 @@ class MCPControl:
             )
             self.thread = thread
             thread.mcp_owner = owner
+            if _started is not None:
+                _started.append(thread)
             thread.start()
         except BaseException:
             raise
@@ -168,21 +171,31 @@ class MCPControl:
         body = record["body"]
         try:
             if body["action"] == "cleanup":
-                row = self.bridge.rows[body["server_key"]]
-                if (
-                    self.bridge.resources is not None
-                    and not self.bridge.resources.recovered(body["server_key"])
-                ):
-                    row.update(state="error", reason="resource_ownership_unconfirmed")
-                elif row["session"] is not None and not row["session"].close():
-                    row.update(state="error", reason="cleanup_incomplete")
-                else:
-                    row.update(
-                        state="configured_untested",
-                        reason="reconnect_required",
-                        cleanup_incomplete=False,
-                    )
-                self.bridge.revision += 1
+                with self.host._configuration_lock:
+                    row = self.bridge.rows[body["server_key"]]
+                    session = row["session"]
+                recovered = (
+                    self.bridge.resources is None
+                    or self.bridge.resources.recovered(body["server_key"])
+                )
+                closed = (
+                    True if (not recovered or session is None) else session.close()
+                )
+                with self.host._configuration_lock:
+                    if not recovered:
+                        row.update(
+                            state="error", reason="resource_ownership_unconfirmed"
+                        )
+                    elif not closed:
+                        row.update(state="error", reason="cleanup_incomplete")
+                    else:
+                        row.update(
+                            state="configured_untested",
+                            reason="reconnect_required",
+                            cleanup_incomplete=False,
+                        )
+                    self.bridge.revision += 1
+                    self.host._publish_mcp()
             else:
                 # Resource work is outside the view lock. The Host lease still
                 # excludes all Runs and competing mutations until publication.
@@ -190,14 +203,15 @@ class MCPControl:
                     candidate,
                     (body["server_key"],) if body["action"] == "reconnect" else (),
                 )
-                self.bridge.config = candidate
-                if body["action"] == "apply":
-                    self.bridge.config_fingerprint = fingerprint
-                self.bridge.error = None
-            with self.host._configuration_lock:
-                self.host._publish_mcp()
+                with self.host._configuration_lock:
+                    self.bridge.config = candidate
+                    if body["action"] == "apply":
+                        self.bridge.config_fingerprint = fingerprint
+                    self.bridge.error = None
+                    self.host._publish_mcp()
         except BaseException:
-            self.bridge.pause("publication_unconfirmed")
+            with self.host._configuration_lock:
+                self.bridge.pause("publication_unconfirmed")
             error = "mcp_operation_failed"
         finally:
             # No worker publication can occur after this final state. Residual
@@ -226,7 +240,8 @@ class MCPControl:
         return record is not None and record["done"].wait(timeout)
 
     def close(self, deadline):
-        thread = self.thread
+        with self.lock:
+            thread = self.thread
         if thread is None or not thread_start_effect_happened(thread):
             return True
         return thread_exit_confirmed(thread, max(0, deadline - time.monotonic()))

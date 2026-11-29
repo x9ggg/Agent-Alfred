@@ -113,6 +113,18 @@ class Settings:
             raise SettingsError(
                 "consolidation_deadline_s must be finite and positive"
             )
+        if self.overall_deadline_s is not None and (
+            type(self.overall_deadline_s) not in (int, float)
+            or not math.isfinite(self.overall_deadline_s)
+            or self.overall_deadline_s <= 0
+        ):
+            raise SettingsError("overall_deadline_s must be finite and positive")
+        if (
+            type(self.per_attempt_timeout_s) not in (int, float)
+            or not math.isfinite(self.per_attempt_timeout_s)
+            or self.per_attempt_timeout_s <= 0
+        ):
+            raise SettingsError("per_attempt_timeout_s must be finite and positive")
 
 
 class SettingsError(ValueError):
@@ -149,8 +161,8 @@ def _env_float(env: Mapping[str, str] | None, name: str) -> float | None:
         value = float(raw.strip())
     except ValueError:
         raise SettingsError(f"{name} must be a number, got {raw!r}") from None
-    if value <= 0:
-        raise SettingsError(f"{name} must be > 0, got {value}")
+    if not math.isfinite(value) or value <= 0:
+        raise SettingsError(f"{name} must be finite and > 0, got {value}")
     return value
 
 
@@ -234,17 +246,26 @@ def load_settings(
     resolved_overall = (
         overall_deadline_s if overall_deadline_s is not None else env_overall
     )
-    if resolved_overall is not None and resolved_overall <= 0:
+    if resolved_overall is not None and (
+        type(resolved_overall) not in (int, float)
+        or not math.isfinite(resolved_overall)
+        or resolved_overall <= 0
+    ):
         raise SettingsError(
-            f"{ENV_OVERALL_DEADLINE_S} must be > 0, got {resolved_overall}"
+            f"{ENV_OVERALL_DEADLINE_S} must be finite and > 0, got {resolved_overall}"
         )
 
     resolved_per_attempt = (
         per_attempt_timeout_s if per_attempt_timeout_s is not None else env_per_attempt
     )
-    if resolved_per_attempt is not None and resolved_per_attempt <= 0:
+    if resolved_per_attempt is not None and (
+        type(resolved_per_attempt) not in (int, float)
+        or not math.isfinite(resolved_per_attempt)
+        or resolved_per_attempt <= 0
+    ):
         raise SettingsError(
-            f"{ENV_PER_ATTEMPT_TIMEOUT_S} must be > 0, got {resolved_per_attempt}"
+            f"{ENV_PER_ATTEMPT_TIMEOUT_S} must be finite and > 0, "
+            f"got {resolved_per_attempt}"
         )
 
     resolved_rounds = (

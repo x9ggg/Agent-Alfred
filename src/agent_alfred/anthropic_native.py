@@ -77,7 +77,12 @@ class AnthropicAdapter:
         kwargs = {
             "model": request.model.model_id,
             "messages": [
-                {"role": m.role, "content": [_encode(b) for b in m.blocks]}
+                {
+                    "role": m.role,
+                    "content": (
+                        _encode_blocks(m.blocks) or [{"type": "text", "text": ""}]
+                    ),
+                }
                 for m in request.messages
             ],
             # messages requires an explicit output limit even when settings omit it.
@@ -86,7 +91,7 @@ class AnthropicAdapter:
             else 4096,
         }
         if request.system is not None:
-            kwargs["system"] = [_encode(b) for b in request.system]
+            kwargs["system"] = _encode_blocks(request.system)
         if request.tools:
             kwargs["tools"] = [
                 {
@@ -372,10 +377,21 @@ class AnthropicAdapter:
         )
 
 
+def _encode_blocks(blocks):
+    encoded = []
+    for block in blocks:
+        item = _encode(block)
+        if item is not None:
+            encoded.append(item)
+    return encoded
+
+
 def _encode(block):
     if isinstance(block, TextBlock):
         return {"type": "text", "text": block.text}
     if isinstance(block, ThinkingBlock):
+        if block.signature is None:
+            return None
         return {
             "type": "thinking",
             "thinking": block.text,
@@ -392,7 +408,7 @@ def _encode(block):
         return {
             "type": "tool_result",
             "tool_use_id": block.call_id,
-            "content": [_encode(b) for b in block.content],
+            "content": _encode_blocks(block.content),
             "is_error": block.is_error,
         }
     raise ResponseDecodeError("unknown message block")

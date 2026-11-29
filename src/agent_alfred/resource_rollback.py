@@ -823,6 +823,7 @@ class RollbackSlot:
     """Retain an assembly rollback owner until its cleanup reaches completion."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._pending: list[ResumableRollback | RollbackSlot] = []
         self.errors: tuple[BaseException, ...] = ()
         self.process_control: BaseException | None = None
@@ -832,18 +833,30 @@ class RollbackSlot:
     def begin(self, owner: ResumableRollback | RollbackSlot) -> None:
         if owner is self or owner.owns(self) or self.owns(owner):
             return
-        self._pending = [
-            pending for pending in self._pending if not owner.owns(pending)
-        ]
-        self._pending.append(owner)
+        with self._lock:
+            snapshot = tuple(self._pending)
+        owned_by_new = {id(pending) for pending in snapshot if owner.owns(pending)}
+        with self._lock:
+            if owner in self._pending:
+                return
+            self._pending = [
+                pending
+                for pending in self._pending
+                if id(pending) not in owned_by_new
+            ]
+            self._pending.append(owner)
 
     @property
     def settled(self) -> bool:
         """Whether no cleanup owner remains in this slot."""
-        return not self._pending
+        with self._lock:
+            return not self._pending
 
     def complete(self, owner: ResumableRollback | RollbackSlot) -> None:
-        self._pending = [pending for pending in self._pending if pending is not owner]
+        with self._lock:
+            self._pending = [
+                pending for pending in self._pending if pending is not owner
+            ]
 
     def settle(self) -> None:
         """Retire the construction owners whose aggregate the caller stored.
@@ -853,13 +866,16 @@ class RollbackSlot:
         store instead, which is what lets one reachable owner span the return
         and the assignment that follows it.
         """
-        for owner in tuple(self._pending):
+        with self._lock:
+            owners = tuple(self._pending)
+        for owner in owners:
             self.complete(owner)
 
     def capture_failure(self, failure: BaseException) -> None:
         """Retain every nested rollback handle reachable from a failure."""
-        if self._failure is None:
-            self._failure = failure
+        with self._lock:
+            if self._failure is None:
+                self._failure = failure
         seen: set[int] = set()
         pending = [failure]
         while pending:
@@ -918,18 +934,20 @@ class RollbackSlot:
     def _retry(
         self, *, propagate_control: bool, results: dict[int, _RetryResult]
     ) -> bool:
-        if not self._pending:
-            if self._incomplete is not None:
-                self._incomplete.restore_cause()
-                self._incomplete = None
-            self.errors = ()
-            self.process_control = None
-            self._failure = None
-            return True
+        with self._lock:
+            pending = tuple(self._pending)
+            if not pending:
+                if self._incomplete is not None:
+                    self._incomplete.restore_cause()
+                    self._incomplete = None
+                self.errors = ()
+                self.process_control = None
+                self._failure = None
+                return True
         complete = True
         control: BaseException | None = None
         errors: list[BaseException] = []
-        for owner in reversed(tuple(self._pending)):
+        for owner in reversed(pending):
             try:
                 result = owner._retry_owned(results)
             except BaseException as exc:
@@ -946,27 +964,32 @@ class RollbackSlot:
                 self.complete(owner)
             else:
                 complete = False
-        self.errors = tuple(errors)
-        self.process_control = control
-        if control is not None and propagate_control:
-            failure = self._failure or control
-            if self._incomplete is None:
-                self._bind_incomplete(control, failure)
-            else:
-                self._incomplete.rebind(control)
-            raise control
-        if complete:
-            if self._incomplete is not None:
-                self._incomplete.restore_cause()
-                self._incomplete = None
-            self._failure = None
-        return complete
+        with self._lock:
+            self.errors = tuple(errors)
+            self.process_control = control
+            if control is not None and propagate_control:
+                failure = self._failure or control
+                if self._incomplete is None:
+                    self._bind_incomplete(control, failure)
+                else:
+                    self._incomplete.rebind(control)
+                raise control
+            if complete and not self._pending:
+                if self._incomplete is not None:
+                    self._incomplete.restore_cause()
+                    self._incomplete = None
+                self._failure = None
+            return complete and not self._pending
 
     def retry_propagating(self) -> bool:
         return self.retry()
 
     def owns(self, owner: ResumableRollback | RollbackSlot) -> bool:
-        return owner is self or any(pending.owns(owner) for pending in self._pending)
+        if owner is self:
+            return True
+        with self._lock:
+            pending = tuple(self._pending)
+        return any(item.owns(owner) for item in pending)
 
     def _bind_incomplete(
         self, propagated: BaseException, failure: BaseException

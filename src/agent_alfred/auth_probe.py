@@ -151,11 +151,11 @@ class UrllibAuthProbeTransport:
         opener = urllib.request.build_opener(_NoRedirect)
         try:
             with opener.open(request, timeout=timeout) as response:
-                response.read()
+                response.read(1024)
                 return {"status": response.status}
         except urllib.error.HTTPError as exc:
             try:
-                exc.read()
+                exc.read(1024)
             finally:
                 exc.close()
             return {"status": exc.code}
