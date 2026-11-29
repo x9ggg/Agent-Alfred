@@ -1,7 +1,0 @@
-{
-  "command": "uv run --extra mcp pytest -q src/agent_alfred/evals/deterministic/test_dashboard_assets.py",
-  "head": "70b6faea2e13d7254a62836c3e1becd3129cb7b9",
-  "duration_seconds": 0.65,
-  "exit_code": 0,
-  "output": "....................                                                     [100%]\n20 passed in 0.17s\n"
-}

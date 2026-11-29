@@ -26,3 +26,7 @@ Bearer，不同时发送两套头，不在失败后切换。依据为官方源�
 [Zen messages](https://github.com/anomalyco/opencode/blob/337fd144d2ba144743368f78d9579a99cce175bd/packages/console/app/src/routes/zen/v1/messages.ts)
 及 [Go chat](https://github.com/anomalyco/opencode/blob/337fd144d2ba144743368f78d9579a99cce175bd/packages/console/app/src/routes/zen/go/v1/chat/completions.ts)
 等四条路由；这是固定源码依据，未用真实凭据实测，也不声称线上部署版本一致。
+
+## 后续扩展（ADR-0050）
+
+[ADR-0050](0050-user-managed-model-endpoints.md) 在本决策基础上对自定义模型端点做了明确扩展：自定义端点的当前支持覆盖额外绑定到有效配置代次（`effective_generation`），地址、认证或凭据变更后旧覆盖退出当前判定，历史审计仍保留；内置端点继续保持“密钥轮换不撤销形状证据”的既有行为。

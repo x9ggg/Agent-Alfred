@@ -1,3 +1,0 @@
-{
-  "result": "1. [GET] http://127.0.0.1:17928/Syrup%20Dashboard.dc.html => [200] OK\n2. [GET] http://127.0.0.1:17928/support.js => [200] OK\n3. [GET] https://unpkg.com/react@18.3.1/umd/react.production.min.js => [200] \n4. [GET] https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js => [200] \n5. [GET] http://127.0.0.1:17928/Syrup%20Dashboard.dc.html => [200] OK"
-}

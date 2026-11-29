@@ -22,6 +22,8 @@ wheels/
 
 # Local secrets (never commit). .env.example is tracked.
 .env
+.env.*
+!.env.example
 
 # In-clone runtime artifacts
 *.db
@@ -40,6 +42,9 @@ output/playwright/
 
 # Local implementation evidence and isolated artifact installs
 .scratch/
+.claude/
+/output/
+/tmp/
 
 # Local Issue 55 verification evidence and build environments
 /tmp/issue-55/

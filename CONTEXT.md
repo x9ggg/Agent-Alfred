@@ -1,7 +1,7 @@
 # Agent-Alfred
 
 本地优先、无框架的单用户私人 AI 助手：同一个 Agent 内核同时服务终端聊天与本地 Dashboard。
-状态留在本地文件与 SQLite，模型与模型目录走云端。
+状态留在本地文件与 SQLite，模型与模型目录可接入云端、回环及允许的私网端点。
 
 本文件只是**词汇表**。设计取舍记在 `docs/adr/`，路线与决策索引记在
 [地图 issue #1](https://github.com/nineofoursyrup/Agent-Alfred/issues/1)。

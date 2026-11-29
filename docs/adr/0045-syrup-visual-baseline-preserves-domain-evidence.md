@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: partially_superseded
 ---
 
 # Syrup 视觉基线保留领域事实，并允许必要的可读性调整
+
+> 状态说明：本决策中“允许必要的可读性调整／提高信息文字可读性”及原对比度与字号下限已被 [ADR-0049](0049-claude-design-original-is-dashboard-visual-authority.md) 部分取代；“领域事实分别表达、演示数据不迁入产品”部分继续有效。
 
 Dashboard 十页迁移需要一个稳定的共用视觉来源；原始 Syrup 稿的细暗文字、演示数据和自动高亮却不能直接成为产品验收事实。经 [#86 两轮设计确认](../design/issue-86/DECISIONS.md)，采用 A 方案的架构优先层级、深色配色与中等紧凑密度，同时提高信息文字可读性，分别呈现 Run 结局、记录状态、连接观测和证据缺失。
 

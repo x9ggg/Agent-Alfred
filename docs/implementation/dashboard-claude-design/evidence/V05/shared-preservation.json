@@ -1,9 +1,0 @@
-{
-  "baseline": "645c4549bb5bea9f79ddb4625f17c5a8a6af58c8",
-  "inbox_css_original_bytes": 3120,
-  "inbox_css_original_sha256": "c124cb85714229d74757c62066c9a9f8505293f55a5e72fb6c0ab3e061e1384a",
-  "inbox_css_prefix_byte_identical": true,
-  "shared_run_fields_and_run_row_original_bytes": 3730,
-  "shared_run_fields_and_run_row_original_sha256": "58a2d8c7b1497df24a31597cde993db2136e925d9fc477daf6e25b81808a1053",
-  "shared_run_fields_and_run_row_prefix_byte_identical": true
-}
