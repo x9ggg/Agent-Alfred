@@ -249,7 +249,10 @@ class MemoryApi:
             )
         elif action == "retry":
             result = self.host.retry_consolidation(
-                body["batch_id"], body["expected_revision"], operation_id=operation_id
+                body["batch_id"],
+                body["expected_revision"],
+                operation_id=operation_id,
+                source=context.source,
             )
             if not isinstance(result, dict):
                 if result.kind != "accepted":

@@ -3460,22 +3460,31 @@ class RuntimeHost:
                 conn, request.consolidation_trigger_run_id, request.message, item.run_id
             )
         if request.purpose == "consolidation" and request.retry_batch_id is not None:
+            from agent_alfred.memory.types import ManualOrigin
+
             self._memory_service.consolidation.bind_retry_run(
                 conn,
                 request.operation_id,
                 request.retry_batch_id,
                 request.expected_revision,
                 item.run_id,
+                origin=ManualOrigin(request.gateway),
+                source=request.gateway,
             )
 
     def retry_consolidation(
-        self, batch_id: str, expected_revision: int, *, operation_id: str
+        self,
+        batch_id: str,
+        expected_revision: int,
+        *,
+        operation_id: str,
+        source: str = "cli",
     ):
         """Retry a failed batch: commit a valid candidate or start one new Run."""
         from agent_alfred.memory.commands import CommandContext
         from agent_alfred.memory.types import ManualOrigin
 
-        context = CommandContext(ManualOrigin("cli"), "cli")
+        context = CommandContext(ManualOrigin(source), source)
         result = self._memory_service.consolidation.retry(
             batch_id,
             expected_revision,
@@ -3492,7 +3501,7 @@ class RuntimeHost:
                 message=batch["session_id"],
                 purpose="consolidation",
                 session_id=None,
-                gateway="cli",
+                gateway=source,
                 wait_for_result=True,
                 retry_batch_id=batch_id,
                 expected_revision=expected_revision,

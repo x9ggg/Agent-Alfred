@@ -940,3 +940,63 @@ def test_legacy_prepare_failure_keeps_confirmed_error(tmp_path, monkeypatch):
     finally:
         host.close()
         conn.close()
+
+
+def test_retry_consolidation_threads_web_source_and_preserves_cli_default(tmp_path):
+    from agent_alfred.gateway.web.memory_api import MemoryApi
+
+    host, model, conn = _host(tmp_path, script=["not-json", "not-json", PLAN])
+    try:
+        bid = _failed(host, conn)
+
+        # Default CLI source stays backwards-compatible and rejects Web replay.
+        cli_retry = host.retry_consolidation(bid, 1, operation_id="retry-cli")
+        assert cli_retry.kind == "accepted"
+        assert host.wait(cli_retry.run_id, timeout=5).outcome == "failed"
+        cli_gateway = conn.execute(
+            "SELECT gateway FROM runs WHERE run_id=?", (cli_retry.run_id,)
+        ).fetchone()[0]
+        assert cli_gateway == "cli"
+        cross_replay = host.retry_consolidation(
+            bid, 1, operation_id="retry-cli", source="web"
+        )
+        assert cross_replay["error"]["code"] == "operation_mismatch"
+
+        # Web MemoryApi threads source="web" into retry(), bind_retry_run(), and Run.
+        api = MemoryApi(host)
+        status, payload = api.action(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "batch_id": bid,
+                "expected_revision": 2,
+                "operation_id": "retry-web",
+            }
+        )
+        assert status == 202
+        web_run_id = payload["result"]["generation_run_id"]
+        assert web_run_id != cli_retry.run_id
+        assert host.wait(web_run_id, timeout=5).outcome == "completed"
+        web_gateway = conn.execute(
+            "SELECT gateway FROM runs WHERE run_id=?", (web_run_id,)
+        ).fetchone()[0]
+        assert web_gateway == "web"
+
+        # Idempotent Web replay succeeds; CLI replay of the Web operation mismatches.
+        replay_status, replay_payload = api.action(
+            {
+                "schema_version": 1,
+                "action": "retry",
+                "batch_id": bid,
+                "expected_revision": 2,
+                "operation_id": "retry-web",
+            }
+        )
+        assert replay_status == 200
+        assert replay_payload["result"]["generation_run_id"] == web_run_id
+        cli_mismatch = host.retry_consolidation(bid, 2, operation_id="retry-web")
+        assert cli_mismatch["error"]["code"] == "operation_mismatch"
+        assert len(model.requests) == 3
+    finally:
+        host.close()
+        conn.close()

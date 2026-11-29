@@ -669,6 +669,75 @@ def test_c2_host_seam_wraps_cleanup_port_when_none(tmp_path: Path):
         host2.close()
 
 
+def test_c2_cross_branch_chained_cleanup_ports_dispatch_all_targets(tmp_path: Path):
+    from agent_alfred.database_console.service import (
+        DIAGNOSTIC_TARGET,
+        ConsoleCleanupPort,
+        DiagnosticProjection,
+    )
+    from agent_alfred.trace_export.service import (
+        TARGET as EXPORT_TARGET,
+    )
+    from agent_alfred.trace_export.service import (
+        ExportCleanupPort,
+        ExportProjection,
+    )
+
+    rebuilt: list[tuple[str, int]] = []
+
+    class InnerPort:
+        def verify(self, target_id: str, generation: int) -> bool:
+            return target_id == "mirror-target" and generation == 3
+
+        def rebuild(self, target_id: str, generation: int) -> None:
+            rebuilt.append((target_id, generation))
+
+    console_calls: list[str] = []
+    fake_console = SimpleNamespace(
+        note_writer=lambda: None,
+        invalidate=lambda: console_calls.append("invalidate"),
+        _publish_protection=lambda: None,
+        released=lambda: True,
+        invalidate_and_wait=lambda: console_calls.append("invalidate_and_wait"),
+    )
+
+    host = _make_host(tmp_path)
+    try:
+        host._memory_service._cleanup_port = InnerPort()
+        host.attach_database_console(fake_console)
+        host.attach_trace_exports(tmp_path / "state", tmp_path / "traces")
+        port = host._memory_service._cleanup_port
+        assert isinstance(port, ExportCleanupPort)
+        assert isinstance(port.inner, ConsoleCleanupPort)
+
+        assert port.verify(EXPORT_TARGET, 1) is True
+        assert port.verify(DIAGNOSTIC_TARGET, 2) is True
+        assert port.verify("mirror-target", 3) is True
+        port.rebuild(EXPORT_TARGET, 1)
+        port.rebuild(DIAGNOSTIC_TARGET, 2)
+        port.rebuild("mirror-target", 3)
+        assert "invalidate_and_wait" in console_calls
+        assert rebuilt == [("mirror-target", 3)]
+
+        export_proj = ExportProjection()
+        diag_proj = DiagnosticProjection()
+        with host._store.transaction() as conn:
+            assert export_proj.invalidate(
+                conn, memories=(("semantic", "m1"),), isolated=("r1",)
+            ) == (EXPORT_TARGET,)
+            assert diag_proj.invalidate(
+                conn, memories=(("semantic", "m1"),), isolated=("r1",)
+            ) == (DIAGNOSTIC_TARGET,)
+            assert export_proj.invalidate(
+                conn, memories=(("semantic", "m1"),), isolated=("r1",)
+            ) == ()
+            assert diag_proj.invalidate(
+                conn, memories=(("semantic", "m1"),), isolated=("r1",)
+            ) == ()
+    finally:
+        host.close()
+
+
 # ---------------------------------------------------------------------------
 # M1-M9 Reliability & Correctness fixes
 # ---------------------------------------------------------------------------

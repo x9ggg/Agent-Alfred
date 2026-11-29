@@ -131,8 +131,10 @@ def test_ce01_exact_baseline_cli_requests_events_messages(tmp_path, mode):
             "id": row_id,
         }
 
-    # #81 adds observation-only path events. Compare every old business event,
-    # request, result and reference; generated identity offsets are immaterial.
+    # #81 adds observation-only path events and H5 uses per-write UUID temp
+    # filenames in managed_state. Compare every old business event, request,
+    # result and reference; generated identity offsets are immaterial (including
+    # session:/run: conversation_id prefixes sharing the same UUID aliases).
     def business_contract(value):
         value["events"] = [
             e for e in value["events"] if not e["payload"]["name"].startswith("path.")
@@ -141,16 +143,23 @@ def test_ce01_exact_baseline_cli_requests_events_messages(tmp_path, mode):
         for seq, event in enumerate(value["events"], 1):
             event["seq"] = seq
 
+        uuid_pattern = r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+
         def normalize(item):
             if isinstance(item, dict):
                 return {k: normalize(v) for k, v in item.items()}
             if isinstance(item, list):
                 return [normalize(v) for v in item]
-            if isinstance(item, str) and re.fullmatch(
-                r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
-                item,
-            ):
-                return aliases.setdefault(item, f"identity-{len(aliases)}")
+            if isinstance(item, str):
+                if re.fullmatch(uuid_pattern, item):
+                    return aliases.setdefault(item, f"identity-{len(aliases)}")
+                prefixed = re.fullmatch(rf"(session|run):({uuid_pattern})", item)
+                if prefixed:
+                    prefix, ident = prefixed.groups()
+                    return (
+                        f"{prefix}:"
+                        f"{aliases.setdefault(ident, f'identity-{len(aliases)}')}"
+                    )
             return item
 
         return normalize(value)
