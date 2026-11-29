@@ -8,6 +8,7 @@ import os
 import shlex
 import stat
 import sys
+import uuid
 from datetime import date as calendar_date
 from functools import partial
 from pathlib import Path, PurePath
@@ -1379,7 +1380,7 @@ class ManagedDirectoryLease(_ManagedCapabilityLease):
                     role="managed replacement target",
                     path=target_path,
                 )
-        temporary = f".{target}.{os.getpid()}.tmp"
+        temporary = f".{target}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         rollback = RollbackSlot()
         temporary_rollback = ResumableRollback()
         lease_rollback = ResumableRollback()
@@ -1396,10 +1397,6 @@ class ManagedDirectoryLease(_ManagedCapabilityLease):
                 rollback.capture_failure(exc)
                 raise
 
-        temporary_rollback.own(
-            temporary_entry,
-            remove_temporary,
-        )
         try:
             lease = self.open_regular(
                 PurePath(temporary),
@@ -1407,6 +1404,10 @@ class ManagedDirectoryLease(_ManagedCapabilityLease):
                 create=True,
                 role="descriptor temporary file",
                 _rollback=lease_rollback,
+            )
+            temporary_rollback.own(
+                temporary_entry,
+                remove_temporary,
             )
             # A durable caller can record exact inode ownership before any
             # body is written. Failure leaves the existing rollback in charge.
@@ -1442,6 +1443,7 @@ class ManagedDirectoryLease(_ManagedCapabilityLease):
                     src_dir_fd=self.fd,
                     dst_dir_fd=self.fd,
                 )
+                self.fsync()
                 if published is not None:
                     published()
             except OSError as exc:

@@ -1104,6 +1104,26 @@ def _apply_v20(conn):
     )
 
 
+def _apply_v21(conn):
+    conn.execute(
+        "INSERT OR IGNORE INTO memory_provenance "
+        "(kind, memory_id, record_version, state) "
+        "SELECT DISTINCT kind, memory_id, record_version, 'known' "
+        "FROM memory_source_evidence "
+        "WHERE evidence_id LIKE 'consolidation-batch:%'"
+    )
+    conn.execute(
+        "UPDATE memory_provenance SET state='known' "
+        "WHERE state='known_none' AND EXISTS ("
+        "SELECT 1 FROM memory_source_evidence e "
+        "WHERE e.kind=memory_provenance.kind "
+        "AND e.memory_id=memory_provenance.memory_id "
+        "AND e.record_version=memory_provenance.record_version "
+        "AND e.evidence_id LIKE 'consolidation-batch:%'"
+        ")"
+    )
+
+
 MIGRATIONS = (
     Migration(version=1, apply=_apply_v1, managed_objects=_V1_MANAGED_OBJECTS),
     # Renames and rebuilds only: every name it leaves behind is already v1's.
@@ -1162,6 +1182,7 @@ MIGRATIONS = (
     Migration(version=18, apply=_apply_v18, managed_objects=()),
     Migration(version=19, apply=_apply_v19, managed_objects=()),
     Migration(version=20, apply=_apply_v20, managed_objects=()),
+    Migration(version=21, apply=_apply_v21, managed_objects=()),
 )
 MIGRATION_VERSIONS = tuple(migration.version for migration in MIGRATIONS)
 LATEST_MIGRATION_VERSION = MIGRATION_VERSIONS[-1]

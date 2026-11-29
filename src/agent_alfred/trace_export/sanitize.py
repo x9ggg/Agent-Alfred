@@ -7,7 +7,7 @@ from pathlib import Path
 from agent_alfred import events
 from agent_alfred.trace_export.errors import ExportError
 from agent_alfred.trace_export.json_stream import StringSpan
-from agent_alfred.trace_export.text import protect
+from agent_alfred.trace_export.text import SENSITIVE_KEYS, protect
 
 PLACEHOLDER = "[已按分享净化移除正文]"
 EVENT_TYPES = (
@@ -125,10 +125,12 @@ class Sanitizer:
         self.aliases = {}
         self.reasons = set()
         self.origin = None
+        home = Path.home()
         self.hidden = {
             str(root),
             str(root.resolve()),
-            str(Path.home()),
+            str(home),
+            str(home.resolve()),
             meta["run_storage_id"],
             meta["run_dir_name"],
         }
@@ -176,15 +178,7 @@ class Sanitizer:
         if isinstance(value, dict):
             return {
                 self.text(key): "***"
-                if key.lower()
-                in {
-                    "api_key",
-                    "authorization",
-                    "token",
-                    "password",
-                    "secret",
-                    "access_token",
-                }
+                if isinstance(key, str) and key.lower() in SENSITIVE_KEYS
                 else self.text(item)
                 for key, item in value.items()
             }

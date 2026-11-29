@@ -12,6 +12,41 @@ BLOCK = 65536
 SPECIAL = re.compile(rb'["\\\x00-\x1f]')
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _trailing_backslashes(text: str, end: int) -> int:
+    if end <= 0 or text[end - 1] != "\\":
+        return 0
+    return end - len(text[:end].rstrip("\\"))
+
+
+def _safe_cut(pending: str, cut: int) -> int:
+    if cut <= 0:
+        return 0
+    if _trailing_backslashes(pending, cut) % 2 == 1:
+        cut -= 1
+    for offset in (2, 3, 4, 5):
+        if (
+            cut >= offset
+            and pending[cut - offset : cut - offset + 2] == "\\u"
+            and _trailing_backslashes(pending, cut - offset) % 2 == 0
+        ):
+            cut -= offset
+            break
+    if (
+        cut >= 6
+        and pending[cut - 6 : cut - 4] == "\\u"
+        and _trailing_backslashes(pending, cut - 6) % 2 == 0
+    ):
+        digits = pending[cut - 4 : cut]
+        if all(char in _HEX_DIGITS for char in digits):
+            code = int(digits, 16)
+            if 0xD800 <= code <= 0xDBFF:
+                cut -= 6
+    return cut
+
+
 @dataclass
 class StringSpan:
     fd: int
@@ -29,19 +64,22 @@ class StringSpan:
             if not raw:
                 raise ExportError("io_failed")
             position += len(raw)
-            pending += decoder.decode(raw)
-            cut = max(0, len(pending) - 32)
-            # Do not split an escape or a UTF-16 surrogate pair.
-            slash = pending.rfind("\\", max(0, cut - 12), cut)
-            if slash >= 0:
-                cut = slash
-                while cut and pending[cut - 1] == "\\":
-                    cut -= 1
+            try:
+                pending += decoder.decode(raw)
+            except UnicodeError as exc:
+                raise ExportError("corrupt_trace") from exc
+            cut = _safe_cut(pending, max(0, len(pending) - 32))
             if cut:
-                yield json.loads('"' + pending[:cut] + '"').encode("utf-8")
+                try:
+                    yield json.loads('"' + pending[:cut] + '"').encode("utf-8")
+                except (ValueError, UnicodeError) as exc:
+                    raise ExportError("corrupt_trace") from exc
                 pending = pending[cut:]
-        pending += decoder.decode(b"", final=True)
-        yield json.loads('"' + pending + '"').encode("utf-8")
+        try:
+            pending += decoder.decode(b"", final=True)
+            yield json.loads('"' + pending + '"').encode("utf-8")
+        except (ValueError, UnicodeError) as exc:
+            raise ExportError("corrupt_trace") from exc
 
 
 class Reader:

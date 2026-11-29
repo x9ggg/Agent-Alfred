@@ -18,6 +18,7 @@ def test_v20_preserves_legacy_runs_and_callers_transaction(monkeypatch):
     conn.execute("CREATE INDEX user_run_index ON runs(accepted_at)")
     conn.commit()
     previous = conn.execute("SELECT * FROM runs").fetchall()
+    monkeypatch.setattr(schema, "MIGRATIONS", registry[:20])
     conn.execute("BEGIN")
     schema.migrate(conn)
     assert [row[:-1] for row in conn.execute("SELECT * FROM runs")] == previous

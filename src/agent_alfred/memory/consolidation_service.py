@@ -564,7 +564,16 @@ class ConsolidationService:
             return durable
         return _without_action_bodies(result)
 
-    def bind_retry_run(self, conn, operation_id, batch_id, revision, run_id):
+    def bind_retry_run(
+        self,
+        conn,
+        operation_id,
+        batch_id,
+        revision,
+        run_id,
+        origin=None,
+        source: str | None = None,
+    ):
         """Join intent and Run before logical handoff, never after submit returns.
 
         The admission owner supplies its transaction and reserved Run identity.
@@ -572,6 +581,24 @@ class ConsolidationService:
         through the existing Run admission/recovery evidence, never resubmitted.
         """
         from agent_alfred.memory.types import ManualOrigin
+
+        effective_source = (
+            source
+            if source is not None
+            else (
+                origin.source
+                if isinstance(origin, ManualOrigin)
+                else origin
+                if isinstance(origin, str)
+                else "cli"
+            )
+        )
+        if origin is None:
+            effective_origin = ManualOrigin(effective_source)
+        elif isinstance(origin, str):
+            effective_origin = ManualOrigin(origin)
+        else:
+            effective_origin = origin
 
         payload = {
             "action": "retry",
@@ -585,8 +612,8 @@ class ConsolidationService:
                 {
                     "version": 1,
                     "payload": payload,
-                    "origin": origin_json(ManualOrigin("cli")),
-                    "source": "cli",
+                    "origin": origin_json(effective_origin),
+                    "source": effective_source,
                 }
             ).encode()
         )
@@ -1196,8 +1223,6 @@ class ConsolidationService:
     def _apply_after_candidate(
         self, conn, batch_id, revision, prepared, plan, context, *, proof
     ):
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
         return self._safe_apply(
             conn, batch_id, revision, prepared, plan, context, proof=proof
         )
@@ -1214,6 +1239,8 @@ class ConsolidationService:
         proof,
         approval_operation_id=None,
     ):
+        savepoint = "consolidation_apply"
+        conn.execute(f"SAVEPOINT {savepoint}")
         try:
             applied = self._commit_plan(
                 conn, batch_id, revision, prepared, plan, context, proof=proof
@@ -1221,8 +1248,10 @@ class ConsolidationService:
         except sqlite3.Error as error:
             raise_if_rollback_pending(error)
             if conn.in_transaction:
-                conn.rollback()
-            conn.execute("BEGIN IMMEDIATE")
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.execute("BEGIN IMMEDIATE")
             return self._persist_failed_apply(
                 conn,
                 batch_id,
@@ -1231,10 +1260,17 @@ class ConsolidationService:
                 proof,
                 approval_operation_id,
             )
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
         if "error" in applied and applied.get("status") != "invalidated":
             if conn.in_transaction:
-                conn.rollback()
-            conn.execute("BEGIN IMMEDIATE")
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.execute("BEGIN IMMEDIATE")
             return self._persist_failed_apply(
                 conn,
                 batch_id,
@@ -1243,6 +1279,7 @@ class ConsolidationService:
                 proof,
                 approval_operation_id,
             )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         return applied
 
     def _persist_failed_apply(
@@ -1462,6 +1499,16 @@ class ConsolidationService:
             )
             if "error" in sourced:
                 return sourced
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_provenance VALUES (?,?,?,?)",
+                (kind, memory_id, version, "known"),
+            )
+            conn.execute(
+                "UPDATE memory_provenance SET state='known' "
+                "WHERE kind=? AND memory_id=? AND record_version=? "
+                "AND state='known_none'",
+                (kind, memory_id, version),
+            )
         now = self._now()
         for source in prepared.sources:
             conn.execute(
@@ -1520,7 +1567,7 @@ class ConsolidationService:
             (batch_id, expected_revision, self._now(), operation_id),
         )
         proof = ConsolidationApprovalProof(batch_id, expected_revision)
-        return self._safe_apply(
+        result = self._safe_apply(
             conn,
             batch_id,
             expected_revision,
@@ -1530,6 +1577,13 @@ class ConsolidationService:
             proof=proof,
             approval_operation_id=operation_id,
         )
+        if result.get("status") == "invalidated":
+            conn.execute(
+                "DELETE FROM memory_consolidation_approvals "
+                "WHERE batch_id=? AND revision=?",
+                (batch_id, expected_revision),
+            )
+        return result
 
     def _reject(self, conn, batch_id, expected_revision):
         row = conn.execute(
@@ -1644,7 +1698,7 @@ class ConsolidationService:
             "below_threshold",
             "source_too_large",
         ):
-            return prepared if "error" in prepared or "status" in prepared else prepared
+            return prepared
         if "prepared" not in prepared:
             return prepared
         return self._record_plan(

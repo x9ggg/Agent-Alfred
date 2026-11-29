@@ -95,23 +95,46 @@ def _model(value) -> bool:
     )
 
 
+_STORE_FIELDS = frozenset(("status", "hit_count", "error_code"))
+_STORE_FIELDS_WITH_METHOD = _STORE_FIELDS | {"retrieval_method"}
+_ALLOWED_RETRIEVAL_METHOD = "han-bigram-fallback-v1"
+
+
 def _stores(value) -> bool:
     if not _shape(value["stores"], _KINDS):
         return False
     for store in value["stores"].values():
-        if not _shape(store, ("status", "hit_count", "error_code")):
+        if not isinstance(store, dict):
+            return False
+        keys = set(store)
+        if keys == _STORE_FIELDS:
+            has_method = False
+        elif keys == _STORE_FIELDS_WITH_METHOD:
+            has_method = True
+        else:
             return False
         status, count, error = store["status"], store["hit_count"], store["error_code"]
         if status == "succeeded":
             if not _count(count) or error is not None:
                 return False
+            if has_method and (
+                type(store["retrieval_method"]) is not str
+                or store["retrieval_method"] != _ALLOWED_RETRIEVAL_METHOD
+                or count <= 0
+            ):
+                return False
         elif status == "not_queried":
-            if count is not None or error is not None:
+            if has_method or count is not None or error is not None:
                 return False
         elif status == "failed":
-            if count is not None or error not in (
-                "storage_unavailable",
-                "storage_read_failed",
+            if (
+                has_method
+                or count is not None
+                or error
+                not in (
+                    "storage_unavailable",
+                    "storage_read_failed",
+                )
             ):
                 return False
         else:

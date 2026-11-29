@@ -213,3 +213,90 @@ def test_real_partial_all_excluded_and_failure_evidence_remain_usable():
         until=datetime(2026, 9, 9, tzinfo=timezone.utc),
     )
     assert summary["counts"]["hit"] == 3
+
+
+def test_han_bigram_fallback_evidence_is_counted_and_malformed_variants_rejected():
+    import sqlite3
+    from copy import deepcopy
+
+    from agent_alfred.evals.deterministic.test_memory_stores import fingerprint
+    from agent_alfred.memory.episodic import SQLiteEpisodicStore
+    from agent_alfred.memory.evidence import valid_gate_evidence
+    from agent_alfred.memory.retrieval_gate import fallback_decision, retrieve
+    from agent_alfred.memory.semantic import SQLiteSemanticStore
+    from agent_alfred.memory.types import ManualOrigin
+    from agent_alfred.schema import migrate
+
+    with sqlite3.connect(":memory:") as conn:
+        migrate(conn)
+        semantic = SQLiteSemanticStore(conn, fingerprint=fingerprint)
+        episodic = SQLiteEpisodicStore(conn, fingerprint=fingerprint)
+        conn.execute("BEGIN")
+        semantic.save("fixture", "用户偏好低因咖啡", ManualOrigin("web"))
+        conn.commit()
+        result = retrieve(
+            fallback_decision("咖啡偏好"),
+            semantic,
+            episodic,
+            fallback_reason="model_unavailable",
+        )
+    evidence = result.evidence
+    assert (
+        evidence["stores"]["semantic"]["retrieval_method"]
+        == "han-bigram-fallback-v1"
+    )
+    assert valid_gate_evidence(evidence)
+
+    start = datetime(2026, 9, 2, tzinfo=timezone.utc)
+    end = datetime(2026, 9, 9, tzinfo=timezone.utc)
+    summary = summarize_statistics(
+        [
+            {
+                "recording_state": "recorded",
+                "telemetry": {"memory": {"gate_state": "evaluated", "gate": evidence}},
+            }
+        ],
+        since=start,
+        until=end,
+    )
+    assert summary["counts"]["hit"] == 1
+    assert summary["excluded"]["legacy_unknown"] == 0
+
+    invalid = []
+    # Disallowed on succeeded store with zero hits (miss).
+    miss = deepcopy(gate_fixture("miss"))
+    miss["stores"]["semantic"]["retrieval_method"] = "han-bigram-fallback-v1"
+    invalid.append(miss)
+    # Disallowed on not_queried store (skip).
+    skip = deepcopy(gate_fixture("skip"))
+    skip["stores"]["semantic"]["retrieval_method"] = "han-bigram-fallback-v1"
+    invalid.append(skip)
+    # Disallowed on failed store (error).
+    err = deepcopy(gate_fixture("error"))
+    err["stores"]["episodic"]["retrieval_method"] = "han-bigram-fallback-v1"
+    invalid.append(err)
+    # Disallowed unknown method value or None on succeeded store with hits.
+    for bad_method in ("unknown-method", None, 123, ""):
+        bad = deepcopy(evidence)
+        bad["stores"]["semantic"]["retrieval_method"] = bad_method
+        invalid.append(bad)
+    # Disallowed unknown extra key on store.
+    extra = deepcopy(evidence)
+    extra["stores"]["semantic"]["unexpected"] = True
+    invalid.append(extra)
+
+    for candidate in invalid:
+        assert not valid_gate_evidence(candidate), candidate
+    rejected = summarize_statistics(
+        [
+            {
+                "recording_state": "recorded",
+                "telemetry": {"memory": {"gate_state": "evaluated", "gate": item}},
+            }
+            for item in invalid
+        ],
+        since=start,
+        until=end,
+    )
+    assert rejected["counts"] == {"skip": 0, "hit": 0, "miss": 0, "error": 0}
+    assert rejected["excluded"]["legacy_unknown"] == len(invalid)

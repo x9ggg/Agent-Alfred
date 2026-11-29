@@ -1,6 +1,7 @@
 """Host-owned single export, including worker, send and cleanup lifetimes."""
 
 import errno
+import hashlib
 import hmac
 import json
 import os
@@ -312,31 +313,41 @@ class TraceExports:
                 task.token = secrets.token_urlsafe(32)
                 task.generating = False
         except ExportError as exc:
-            task.reason = task.reason or exc.code
+            with self._lock:
+                task.reason = task.reason or exc.code
         except ManagedPathSecurityError:
-            task.reason = task.reason or "unsafe_source"
+            with self._lock:
+                task.reason = task.reason or "unsafe_source"
         except ValueError, KeyError, TypeError, UnicodeError:
-            task.reason = task.reason or "corrupt_trace"
+            with self._lock:
+                task.reason = task.reason or "corrupt_trace"
         except OSError as exc:
-            task.reason = task.reason or (
-                "disk_full" if exc.errno == errno.ENOSPC else "io_failed"
-            )
+            with self._lock:
+                task.reason = task.reason or (
+                    "disk_full" if exc.errno == errno.ENOSPC else "io_failed"
+                )
         except BaseException:
-            task.reason = task.reason or "io_failed"
+            with self._lock:
+                task.reason = task.reason or "io_failed"
         finally:
             with self._lock:
                 task.generating = False
-            if task.reason:
+                should_cleanup = bool(task.reason)
+            if should_cleanup:
                 self._cleanup(task)
             task.done.set()
         # Keep a bounded owner alive for unattended ready expiry and missed notices.
-        while task.cleanup != "released" and not task.reason:
+        while True:
+            with self._lock:
+                if task.cleanup in ("released", "failed") or task.reason:
+                    break
             task.wake.wait(0.2)
             task.wake.clear()
             try:
                 self.check(task)
             except ExportError as exc:
-                task.reason = task.reason or exc.code
+                with self._lock:
+                    task.reason = task.reason or exc.code
                 self._cleanup(task)
 
     def _cleanup(self, task):
@@ -396,6 +407,7 @@ class TraceExports:
                 }.get(task.reason, "failed")
             except BaseException:
                 task.cleanup = "failed"
+                task.wake.set()
 
     def _view(self, task):
         return {
@@ -410,24 +422,28 @@ class TraceExports:
         }
 
     def _find(self, task_id):
-        if self._task is None or self._task.task_id != task_id:
-            raise ExportError("not_found")
-        return self._task
+        with self._lock:
+            if self._task is None or self._task.task_id != task_id:
+                raise ExportError("not_found")
+            return self._task
 
     def status(self, task_id):
         with self._lock:
             task = self._find(task_id)
-        if task.cleanup != "released":
+            needs_check = task.cleanup != "released"
+        if needs_check:
             try:
                 self.check(task)
             except ExportError as exc:
-                task.reason = task.reason or exc.code
+                with self._lock:
+                    task.reason = task.reason or exc.code
                 self._cleanup(task)
         with self._lock:
             return self._view(task)
 
     def wait(self, task_id, timeout=5):
-        task = self._find(task_id)
+        with self._lock:
+            task = self._find(task_id)
         task.done.wait(timeout)
         return self.status(task_id)
 
@@ -451,7 +467,8 @@ class TraceExports:
         self._cleanup(task)
 
     def download(self, task_id, token, write, headers=None, wait_writable=None):
-        task = self._find(task_id)
+        with self._lock:
+            task = self._find(task_id)
         sender = self._send(task, write, headers, wait_writable)
         try:
             with self.boundary() as version, self._lock:
@@ -473,20 +490,26 @@ class TraceExports:
             next(sender, None)
             self.check(task)
         except ExportError as exc:
-            if task.sender is sender:
-                task.reason = task.reason or exc.code
+            with self._lock:
+                if task.sender is sender:
+                    task.reason = task.reason or exc.code
             raise
         except ManagedPathSecurityError:
-            if task.sender is sender:
-                task.reason = task.reason or "source_changed"
-            raise ExportError(task.reason or "source_changed") from None
+            with self._lock:
+                if task.sender is sender:
+                    task.reason = task.reason or "source_changed"
+                reason = task.reason or "source_changed"
+            raise ExportError(reason) from None
         except OSError, TimeoutError:
-            if task.sender is sender:
-                task.reason = task.reason or "disconnected"
-            raise ExportError(task.reason or "disconnected") from None
+            with self._lock:
+                if task.sender is sender:
+                    task.reason = task.reason or "disconnected"
+                reason = task.reason or "disconnected"
+            raise ExportError(reason) from None
         except BaseException:
-            if task.sender is sender:
-                task.reason = task.reason or "io_failed"
+            with self._lock:
+                if task.sender is sender:
+                    task.reason = task.reason or "io_failed"
             raise
         finally:
             with self._lock:
@@ -539,38 +562,64 @@ class TraceExports:
             )
 
     def close(self, timeout=5):
-        self._closing = True
+        with self._lock:
+            self._closing = True
         self.invalidate()
-        task = self._task
+        with self._lock:
+            task = self._task
         if task and task.thread and task.thread is not threading.current_thread():
             task.thread.join(max(0, timeout))
         if task:
             self._cleanup(task)
-        if self._startup_failed:
-            self._initialize()
+        with self._lock:
+            if self._startup_failed:
+                self._initialize()
         return self.released() and self._recovery.retry() and self._startup.retry()
 
 
 class ExportProjection:
-    def invalidate(self, connection, *, memories, isolated):
+    def reconciliation_targets(self, connection, *, memories=(), isolated=()):
+        return (TARGET,)
+
+    def invalidate(self, connection, *, memories=(), isolated=()):
+        if not memories and not isolated:
+            return ()
+        payload = json.dumps(
+            [
+                sorted(tuple(item) for item in (memories or ())),
+                sorted(isolated or ()),
+            ],
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        signature = f"{TARGET}:{hashlib.sha256(payload).hexdigest()}"
+        inserted = connection.execute(
+            "INSERT OR IGNORE INTO memory_mirror_invalidations VALUES (?)",
+            (signature,),
+        ).rowcount
+        if not inserted:
+            return ()
         return (TARGET,)
 
 
 class ExportCleanupPort:
-    def __init__(self, exports, inner):
+    def __init__(self, exports, inner=None):
         self.exports, self.inner = exports, inner
 
     def verify(self, target_id, generation):
-        return (
-            self.exports.released()
-            if target_id == TARGET
-            else self.inner.verify(target_id, generation)
-        )
+        if target_id == TARGET:
+            return self.exports.released()
+        if self.inner is None:
+            raise ValueError("cleanup_port_unavailable")
+        return self.inner.verify(target_id, generation)
 
     def rebuild(self, target_id, generation):
         if target_id == TARGET:
             self.exports.invalidate()
             if not self.exports.released():
                 raise OSError("trace export cleanup pending")
-        else:
-            self.inner.rebuild(target_id, generation)
+            return
+        if self.inner is None:
+            raise ValueError("cleanup_port_unavailable")
+        self.inner.rebuild(target_id, generation)

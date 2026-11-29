@@ -163,7 +163,9 @@ class SQLiteEpisodicStore(SQLiteStore):
         for row in rows:
             record = self._record(row)
             start, end = record.occurred_at, record.occurred_until
-            if end is None:
+            if since is None and until is None:
+                intersects = end is None or start <= end
+            elif end is None:
                 intersects = (since is None or start >= since) and (
                     until is None or start < until
                 )

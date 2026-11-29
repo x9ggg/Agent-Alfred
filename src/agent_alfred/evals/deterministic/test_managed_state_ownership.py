@@ -3594,6 +3594,85 @@ def test_replace_bytes_owns_its_temporary_lease_before_the_local_store(
         state.close()
 
 
+def test_replace_bytes_unique_temp_name_fsync_and_no_foreign_unlink(
+    tmp_path, monkeypatch
+) -> None:
+    """replace_bytes uses unique temps, fsyncs parent dir, avoids foreign unlinks."""
+    import re
+
+    from agent_alfred import managed_state as managed_module
+    from agent_alfred.managed_state import ManagedStateDirectory
+
+    state = ManagedStateDirectory.acquire(tmp_path / "state")
+    try:
+        temp_names: list[str] = []
+        events: list[str] = []
+        original_replace = os.replace
+        original_fsync = managed_module.ManagedDirectoryLease.fsync
+
+        def record_replace(src, dst, *args, **kwargs):
+            events.append("replace")
+            return original_replace(src, dst, *args, **kwargs)
+
+        def record_fsync(self):
+            if self is state:
+                events.append("dir_fsync")
+            return original_fsync(self)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", record_replace)
+            patch.setattr(
+                managed_module.ManagedDirectoryLease, "fsync", record_fsync
+            )
+            for payload in (b"first", b"second"):
+                state.replace_bytes(
+                    PurePath("entry.json"),
+                    payload,
+                    prepared=lambda name, _ident: temp_names.append(name),
+                    published=lambda: events.append("published"),
+                )
+
+        assert len(temp_names) == 2
+        assert temp_names[0] != temp_names[1]
+        for name in temp_names:
+            assert re.fullmatch(
+                rf"\.entry\.json\.{os.getpid()}\.[0-9a-f]{{32}}\.tmp", name
+            ), name
+        assert events == [
+            "replace",
+            "dir_fsync",
+            "published",
+            "replace",
+            "dir_fsync",
+            "published",
+        ]
+        assert (state.path / "entry.json").read_bytes() == b"second"
+
+        # If open_regular fails before creation, remove_temporary must NOT unlink.
+        unlinked: list[PurePath] = []
+        original_unlink = managed_module.ManagedDirectoryLease.unlink_regular
+
+        def spy_unlink(self, relative, *args, **kwargs):
+            unlinked.append(relative)
+            return original_unlink(self, relative, *args, **kwargs)
+
+        def fail_open(self, relative, *args, **kwargs):
+            raise FileExistsError("foreign temp exists")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                managed_module.ManagedDirectoryLease, "open_regular", fail_open
+            )
+            patch.setattr(
+                managed_module.ManagedDirectoryLease, "unlink_regular", spy_unlink
+            )
+            with pytest.raises(FileExistsError):
+                state.replace_bytes(PurePath("entry.json"), b"third")
+        assert unlinked == []
+    finally:
+        state.close()
+
+
 def test_unlink_regular_owns_its_lease_before_the_local_store(
     tmp_path, monkeypatch
 ) -> None:

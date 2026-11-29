@@ -4,13 +4,41 @@ import codecs
 import re
 
 # A key is bounded even if every character uses a JSON unicode escape.
-_NAMES = ("api_key", "authorization", "token", "password", "secret", "access_token")
+_NAMES = (
+    "api_key",
+    "authorization",
+    "token",
+    "password",
+    "secret",
+    "access_token",
+    "x-api-key",
+    "x_api_key",
+    "api-key",
+    "apikey",
+    "refresh_token",
+    "id_token",
+    "client_secret",
+    "private_key",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "session_token",
+)
+SENSITIVE_KEYS = frozenset(_NAMES)
+_HOLDBACK = max(128, max(len(n) for n in _NAMES) * 7 + 4)
+
+
+def _char_pattern(ch: str) -> str:
+    escapes = [r"\\{1,2}u%04x" % ord(ch)]
+    if ch.isalpha():
+        escapes.append(r"\\{1,2}u%04x" % ord(ch.upper()))
+    return "(?:" + "|".join((re.escape(ch), *escapes)) + ")"
+
+
 KEY = re.compile(
-    '"(?:'
-    + "|".join(
-        "".join("(?:" + c + r"|\\u%04x)" % ord(c) for c in name) for name in _NAMES
-    )
-    + ')"',
+    r'(?P<quote>\\?")(?:'
+    + "|".join("".join(_char_pattern(c) for c in name) for name in _NAMES)
+    + r")(?P=quote)",
     re.I,
 )
 
@@ -20,8 +48,10 @@ def sensitive_fields(chunks):
     pending = ""
     hiding = False
     after_key = False
+    escaped_json = False
     string = False
     escaped = False
+    slashes = 0
     depth = 0
     started = False
     for chunk in chunks:
@@ -35,24 +65,114 @@ def sensitive_fields(chunks):
                     break
                 after_key = False
                 if pending[0] == ":":
-                    yield ':"***"'
+                    yield r':\"***\"' if escaped_json else ':"***"'
                     pending = pending[1:]
                     hiding = True
                     string = escaped = started = False
+                    slashes = 0
                     depth = 0
                     continue
+                escaped_json = False
             if not hiding:
                 match = KEY.search(pending)
                 if match:
                     yield pending[: match.end()]
                     pending = pending[match.end() :]
                     after_key = True
+                    escaped_json = match.group("quote") == r'\"'
                 else:
                     # Hold only the bounded key; whitespace is streamed in after_key.
-                    cut = max(0, len(pending) - 128)
+                    cut = max(0, len(pending) - _HOLDBACK)
                     if cut:
                         yield pending[:cut]
                         pending = pending[cut:]
+                    break
+            elif escaped_json:
+                consumed = 0
+                complete = False
+                for char in pending:
+                    if not started:
+                        if slashes == 0 and char.isspace():
+                            consumed += 1
+                            continue
+                        if char == "\\":
+                            slashes += 1
+                            consumed += 1
+                            continue
+                        if slashes == 1 and char == '"':
+                            started = True
+                            string = True
+                            slashes = 0
+                            consumed += 1
+                            continue
+                        if slashes == 0 and char == '"':
+                            complete = True
+                            break
+                        started = True
+                        string = False
+                        slashes = 0
+                        if char in "}]" or char == "," or char.isspace():
+                            complete = True
+                            break
+                        depth = 1 if char in "{[" else 0
+                        consumed += 1
+                        continue
+                    if string:
+                        if char == "\\":
+                            slashes += 1
+                            consumed += 1
+                            continue
+                        if char == '"':
+                            run = slashes
+                            slashes = 0
+                            if run % 2 == 0:
+                                complete = True
+                                break
+                            if run % 4 == 1:
+                                string = False
+                                if depth == 0:
+                                    consumed += 1
+                                    complete = True
+                                    break
+                            consumed += 1
+                            continue
+                        slashes = 0
+                        consumed += 1
+                        continue
+                    if char == "\\":
+                        slashes += 1
+                        consumed += 1
+                        continue
+                    if char == '"':
+                        run = slashes
+                        slashes = 0
+                        if run % 2 == 0:
+                            complete = True
+                            break
+                        string = True
+                        consumed += 1
+                        continue
+                    slashes = 0
+                    if char in "{[":
+                        depth += 1
+                    elif char in "}]":
+                        if depth == 0:
+                            complete = True
+                            break
+                        depth -= 1
+                        if depth == 0:
+                            consumed += 1
+                            complete = True
+                            break
+                    elif depth == 0 and (char == "," or char.isspace()):
+                        complete = True
+                        break
+                    consumed += 1
+                pending = pending[consumed:]
+                if complete:
+                    hiding = False
+                    escaped_json = False
+                else:
                     break
             else:
                 consumed = 0

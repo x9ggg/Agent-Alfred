@@ -80,6 +80,30 @@ def _error(code: str, **metadata: Any) -> dict:
     return {"error": {"code": code, **metadata}}
 
 
+class _CompositeCleanupPort:
+    def __init__(
+        self,
+        primary: CleanupPort,
+        fallback: CleanupPort,
+        primary_targets: frozenset[str],
+    ):
+        self._primary = primary
+        self._fallback = fallback
+        self._primary_targets = primary_targets
+
+    def verify(self, target_id: str, generation: int) -> bool:
+        port = (
+            self._primary if target_id in self._primary_targets else self._fallback
+        )
+        return port.verify(target_id, generation)
+
+    def rebuild(self, target_id: str, generation: int) -> None:
+        port = (
+            self._primary if target_id in self._primary_targets else self._fallback
+        )
+        port.rebuild(target_id, generation)
+
+
 class MemoryCommandService:
     def __init__(
         self,
@@ -120,12 +144,22 @@ class MemoryCommandService:
         )
         self.mirrors = None
         if file_state is not None:
+            from agent_alfred.memory.mirrors import TARGETS as MIRROR_TARGETS
             from agent_alfred.memory.mirrors import MarkdownMirrors
 
             self.mirrors = MarkdownMirrors(self, file_state)
             self._projection_participants += (self.mirrors,)
-            self._cleanup_port = self.mirrors
-            self._projection_inventory_evidence_id = "managed-markdown-v1"
+            if cleanup_port is None:
+                self._cleanup_port = self.mirrors
+            else:
+                mirror_targets = frozenset(MIRROR_TARGETS.values()) | frozenset(
+                    MIRROR_TARGETS.keys()
+                )
+                self._cleanup_port = _CompositeCleanupPort(
+                    self.mirrors, cleanup_port, mirror_targets
+                )
+            if self._projection_inventory_evidence_id is None:
+                self._projection_inventory_evidence_id = "managed-markdown-v1"
 
     def _notify_memory(self, revision, change=None):
         if (self._memory_notifier is None or

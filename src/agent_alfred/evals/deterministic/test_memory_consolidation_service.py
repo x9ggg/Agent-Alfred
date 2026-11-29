@@ -958,3 +958,243 @@ def test_identical_consolidation_update_does_not_invalidate_other_batch():
     assert record.record_version == 1 and record.fact == "likes basil"
     assert after["status"] == "awaiting_approval" and "plan" in after
     conn.close()
+
+
+def test_deleting_consolidated_memory_completes_without_unresolved_contagion():
+    conn = sqlite3.connect(":memory:")
+    memory = _service(conn, threshold=2)
+    seeded = memory.execute(
+        {
+            "operation_id": "seed-manual",
+            "kind": "semantic",
+            "action": "save",
+            "payload": {"subject": "food", "fact": "likes basil"},
+        },
+        CONTEXT,
+    )
+    assert memory.get_provenance("semantic", seeded["memory_id"], 1)["state"] == (
+        "known_none"
+    )
+    _complete_chat(memory, conn, "s1", "r1", "I now like coriander and tea", "Noted.")
+    _complete_chat(memory, conn, "s1", "r2", "Yes coriander and green tea", "Ok.")
+    plan = json.dumps(
+        {
+            "semantic": [
+                {
+                    "action": "update",
+                    "id": seeded["memory_id"],
+                    "subject": "food",
+                    "fact": "likes coriander",
+                },
+                {"action": "create", "subject": "drink", "fact": "likes green tea"},
+            ],
+            "episode_summary": "User updated food and drink preferences.",
+        }
+    )
+    waiting = memory.consolidation.submit(
+        "s1", plan, context=CONTEXT, operation_id="op-submit-c1", model=MODEL
+    )
+    assert waiting["status"] == "awaiting_approval"
+    approved = memory.consolidation.approve(
+        waiting["batch_id"],
+        waiting["revision"],
+        context=CONTEXT,
+        operation_id="op-approve-c1",
+    )
+    assert approved["status"] == "succeeded"
+    for product in approved["products"]:
+        prov = memory.get_provenance(
+            product["kind"], product["memory_id"], product["record_version"]
+        )
+        assert prov["state"] == "known", product
+        assert {"r1", "r2"} <= set(prov["source_groups"])
+
+    for index, product in enumerate(approved["products"]):
+        op_id = f"del-consolidated-{index}"
+        deleted = memory.execute(
+            {
+                "operation_id": op_id,
+                "kind": product["kind"],
+                "action": "delete",
+                "expected_version": product["record_version"],
+                "payload": {"id": product["memory_id"]},
+            },
+            CONTEXT,
+        )
+        assert deleted["status"] == "deleted"
+        forgetting = memory.forgetting.get_forgetting(op_id)
+        assert forgetting["completeness"] == "known", forgetting
+        assert forgetting["state"] == "complete", forgetting
+        assert forgetting["unresolved_scopes"] == 0, forgetting
+
+    assert (
+        conn.execute(
+            "SELECT group_id FROM history_groups "
+            "WHERE group_id LIKE 'unresolved:memory:%'"
+        ).fetchall()
+        == []
+    )
+    later = memory.execute(
+        {
+            "operation_id": "seed-later",
+            "kind": "semantic",
+            "action": "save",
+            "payload": {"subject": "city", "fact": "lives in Chengdu"},
+        },
+        CONTEXT,
+    )
+    later_del = memory.execute(
+        {
+            "operation_id": "del-later",
+            "kind": "semantic",
+            "action": "delete",
+            "expected_version": 1,
+            "payload": {"id": later["memory_id"]},
+        },
+        CONTEXT,
+    )
+    assert later_del["status"] == "deleted"
+    assert memory.forgetting.get_forgetting("del-later")["state"] == "complete"
+    conn.close()
+
+
+def test_h19_submit_apply_stays_atomic_when_action_receipt_write_fails():
+    conn = sqlite3.connect(":memory:")
+    memory = _service(conn, threshold=2)
+    _complete_chat(memory, conn, "s1", "r1", "I like coriander", "Noted.")
+    _complete_chat(memory, conn, "s1", "r2", "Still coriander", "Ok.")
+    conn.execute(
+        """CREATE TRIGGER fail_action_receipt
+           BEFORE INSERT ON memory_consolidation_actions BEGIN
+           SELECT RAISE(ABORT, 'injected-receipt-failure'); END"""
+    )
+    conn.commit()
+    result = memory.consolidation.submit(
+        "s1", PLAN, context=CONTEXT, operation_id="op-atomic", model=MODEL
+    )
+    assert result == {"error": {"code": "storage_write_failed"}}
+    assert (
+        conn.execute("SELECT count(*) FROM memory_consolidation_batches").fetchone()
+        == (0,)
+    )
+    assert (
+        conn.execute("SELECT count(*) FROM memory_consolidation_plans").fetchone()
+        == (0,)
+    )
+    assert conn.execute("SELECT count(*) FROM facts").fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM episodes").fetchone() == (0,)
+    assert (
+        conn.execute("SELECT count(*) FROM memory_consolidation_actions").fetchone()
+        == (0,)
+    )
+    conn.close()
+
+
+def test_h19_approve_invalidated_does_not_persist_stale_approval_row(monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    memory = _service(conn, threshold=2)
+    seeded = memory.execute(
+        {
+            "operation_id": "seed",
+            "kind": "semantic",
+            "action": "save",
+            "payload": {"subject": "food", "fact": "likes basil"},
+        },
+        CONTEXT,
+    )
+    _complete_chat(memory, conn, "s1", "r1", "I now like coriander", "Ok.")
+    _complete_chat(memory, conn, "s1", "r2", "Yes coriander", "Noted.")
+    plan = (
+        '{"semantic":[{"action":"update","id":"%s","subject":"food",'
+        '"fact":"likes coriander"}],"episode_summary":"Diet changed."}'
+        % seeded["memory_id"]
+    )
+    waiting = memory.consolidation.submit(
+        "s1", plan, context=CONTEXT, operation_id="op-wait", model=MODEL
+    )
+    assert waiting["status"] == "awaiting_approval"
+
+    monkeypatch.setattr(
+        memory.consolidation,
+        "_history_token",
+        lambda _conn, _prepared: {"allowed": [], "denied": ["r1"]},
+    )
+    result = memory.consolidation.approve(
+        waiting["batch_id"],
+        waiting["revision"],
+        context=CONTEXT,
+        operation_id="op-approve-invalidated",
+    )
+    assert result["status"] == "invalidated"
+    assert memory.consolidation.get_batch(waiting["batch_id"])["status"] == (
+        "invalidated"
+    )
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM memory_consolidation_approvals "
+            "WHERE batch_id=? AND revision=?",
+            (waiting["batch_id"], waiting["revision"]),
+        ).fetchone()
+        == (0,)
+    )
+    conn.close()
+
+
+def test_h19_bind_retry_run_threads_origin_and_source_with_cli_default():
+    conn = sqlite3.connect(":memory:")
+    memory = _service(conn, threshold=2)
+    _complete_chat(memory, conn, "s1", "r1", "I like coriander", "Noted.")
+    _complete_chat(memory, conn, "s1", "r2", "Still coriander", "Ok.")
+    failed = memory.consolidation.submit(
+        "s1", "not-json", context=CONTEXT, operation_id="op-bad-json", model=MODEL
+    )
+    assert failed["status"] == "failed"
+
+    web_retry = memory.consolidation.retry(
+        failed["batch_id"],
+        failed["revision"],
+        context=CommandContext(ManualOrigin("web"), "web"),
+        operation_id="op-retry-web",
+    )
+    assert web_retry["status"] == "generation_required"
+    cli_retry = memory.consolidation.retry(
+        failed["batch_id"],
+        failed["revision"],
+        context=CommandContext(ManualOrigin("cli"), "cli"),
+        operation_id="op-retry-cli",
+    )
+    assert cli_retry["status"] == "generation_required"
+
+    conn.execute("BEGIN")
+    with pytest.raises(ValueError, match="retry_identity_unverifiable"):
+        memory.consolidation.bind_retry_run(
+            conn, "op-retry-web", failed["batch_id"], failed["revision"], "gen-web-bad"
+        )
+    memory.consolidation.bind_retry_run(
+        conn,
+        "op-retry-web",
+        failed["batch_id"],
+        failed["revision"],
+        "gen-web-1",
+        origin=ManualOrigin("web"),
+        source="web",
+    )
+    memory.consolidation.bind_retry_run(
+        conn, "op-retry-cli", failed["batch_id"], failed["revision"], "gen-cli-1"
+    )
+    conn.commit()
+    web_action = json.loads(
+        conn.execute(
+            "SELECT receipt FROM memory_consolidation_actions WHERE operation_id=?",
+            ("op-retry-web",),
+        ).fetchone()[0]
+    )
+    cli_action = json.loads(
+        conn.execute(
+            "SELECT receipt FROM memory_consolidation_actions WHERE operation_id=?",
+            ("op-retry-cli",),
+        ).fetchone()[0]
+    )
+    assert web_action["generation_run_id"] == "gen-web-1"
+    assert cli_action["generation_run_id"] == "gen-cli-1"
+    conn.close()
