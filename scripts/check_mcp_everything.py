@@ -5,12 +5,27 @@ import json
 from pathlib import Path
 
 from agent_alfred.connections import CredentialOverlay
-from agent_alfred.evals.deterministic.test_runtime_tools import calls
 from agent_alfred.gateway.web.api import DashboardApi
 from agent_alfred.messages import ToolCallBlock
-from agent_alfred.model import ScriptedModel, ScriptedModelFactory
+from agent_alfred.model import (
+    AttemptRecord,
+    ModelRef,
+    ModelResponse,
+    ModelResult,
+    ScriptedModel,
+    ScriptedModelFactory,
+    Usage,
+)
 from agent_alfred.runtime.host import SubmitRequest
 from agent_alfred.wiring import build_default_host
+
+
+def calls(*blocks):
+    return ModelResult(
+        attempts=(AttemptRecord("a-" + blocks[0].id, False, "committed", Usage()),),
+        response=ModelResponse(tuple(blocks), "tool_use", ModelRef("test", "test")),
+        final_error=None,
+    )
 
 
 def main():

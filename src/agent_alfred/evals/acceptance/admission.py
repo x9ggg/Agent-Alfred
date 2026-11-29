@@ -1,12 +1,13 @@
 """Execution source boundary. No production trust adapter is installed."""
 
-from copy import deepcopy
-from os.path import abspath
-from secrets import token_hex
 from typing import Protocol
 
-from .budget import binding
-from .schema import digest
+from agent_alfred.p2.proposal import (
+    proposal as proposal,
+)
+from agent_alfred.p2.proposal import (
+    validate_proposal_shape as validate_proposal_shape,
+)
 
 
 class AuthorityDispatch(Protocol):
@@ -53,127 +54,6 @@ def require_source(batch, *, store=None):
         raise ValueError("authorization_registry_unverifiable")
     if batch.get("parent"):
         raise ValueError("authorization_ancestry_unverifiable")
-
-
-def proposal(batch, *, output_scope, operations, nonce=None, fee_terms=None):
-    """Describe an unsigned request; never copy executor-filled consent fields."""
-    if not output_scope:
-        raise ValueError("invalid_proposal_scope")
-    if (
-        not operations
-        or set(operations) - {"product", "judge"}
-        or len(set(operations)) != len(operations)
-    ):
-        raise ValueError("invalid_proposal_scope")
-    nonce = token_hex(16) if nonce is None else nonce
-    if (
-        not isinstance(nonce, str)
-        or len(nonce) != 32
-        or any(c not in "0123456789abcdef" for c in nonce)
-    ):
-        raise ValueError("invalid_proposal_nonce")
-    auth = batch.get("authorization") or {}
-    candidate = batch.get("candidate") or {}
-    package = {
-        name: entry
-        for name, entry in candidate.get("files", {}).items()
-        if name.startswith("src/agent_alfred/")
-    }
-    output_fields = {
-        "authorization",
-        "results",
-        "grades",
-        "adjudications",
-        "reviews",
-        "review_adjudications",
-        "gates",
-        "requests",
-        "request_history",
-        "budget_started_at",
-        "budget_scope",
-        "stop_reason",
-    }
-    immutable_batch = {k: v for k, v in batch.items() if k not in output_fields}
-    return {
-        "version": 2,
-        "state": "PENDING_USER_CONFIRMATION",
-        "nonce": nonce,
-        "binding": binding(batch),
-        "batch_input_digest": digest(immutable_batch),
-        "candidate_manifest_digest": digest(candidate),
-        "runtime_package_digest": digest(package),
-        "output_scope": abspath(output_scope),
-        "evidence_namespace": digest(
-            {"batch_id": batch["batch_id"], "output_scope": abspath(output_scope)}
-        ),
-        "worker_identity": None,
-        "operations": list(operations),
-        "request_roles": ["product", "auxiliary", "judge"]
-        if "product" in operations and "judge" in operations
-        else (["product", "auxiliary"] if "product" in operations else ["judge"]),
-        "dispatch_policy": deepcopy(batch["profiles"][0].get("execution_policy")),
-        "payload_policy": {
-            "source": "controlled_worker_required",
-            "independent_verification": "NOT_AVAILABLE",
-        },
-        "model_profiles": digest(
-            {"profiles": batch["profiles"], "judge_profile": batch.get("judge_profile")}
-        ),
-        "limits": {
-            k: auth.get(k)
-            for k in (
-                "max_requests",
-                "max_output_tokens",
-                "total_seconds",
-            )
-        },
-        "cost": deepcopy(auth.get("cost")),
-        "fee_condition": {
-            "mode": "hard_cap_required",
-            "executor_claim": deepcopy(fee_terms),
-            "broker_verified": False,
-        },
-        "subject": None,
-        "confirmed_at": None,
-        "cost_acceptance": None,
-        "receipt": None,
-    }
-
-
-def validate_proposal_shape(request):
-    """Reject executor attempts to pre-fill trust or weaken the fee boundary."""
-    if (
-        type(request) is not dict
-        or request.get("version") != 2
-        or request.get("state") != "PENDING_USER_CONFIRMATION"
-        or type(request.get("fee_condition")) is not dict
-        or request["fee_condition"].get("mode") != "hard_cap_required"
-        or request["fee_condition"].get("broker_verified") is not False
-        or request.get("worker_identity") is not None
-        or request.get("payload_policy")
-        != {
-            "source": "controlled_worker_required",
-            "independent_verification": "NOT_AVAILABLE",
-        }
-        or any(
-            request.get(key) is not None
-            for key in ("subject", "confirmed_at", "cost_acceptance", "receipt")
-        )
-        or not isinstance(request.get("nonce"), str)
-        or len(request["nonce"]) != 32
-        or any(c not in "0123456789abcdef" for c in request["nonce"])
-        or any(
-            not isinstance(request.get(key), str) or len(request[key]) != 64
-            for key in (
-                "batch_input_digest",
-                "candidate_manifest_digest",
-                "runtime_package_digest",
-                "evidence_namespace",
-                "model_profiles",
-            )
-        )
-    ):
-        raise ValueError("proposal_not_unsigned")
 
 
 def admit_simulation(batch, session, transport, store, operation):

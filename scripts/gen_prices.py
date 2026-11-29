@@ -22,10 +22,17 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import math
+import os
 import re
 import sys
+import tempfile
+import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
+
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 SOURCE_URL = "https://models.dev/api.json"
 SOURCE_REPO = "https://github.com/anomalyco/models.dev"
@@ -60,7 +67,11 @@ def toml_key(key: str) -> str:
 def toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, (int, float)):
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite TOML float: {value!r}")
+        return repr(value)
+    if isinstance(value, int):
         return repr(value)
     if isinstance(value, str):
         return json.dumps(value)
@@ -69,18 +80,65 @@ def toml_value(value: Any) -> str:
     raise TypeError(f"unsupported TOML value: {value!r}")
 
 
-def fetch(url: str) -> tuple[dict[str, Any], str | None, str | None]:
-    """Return (payload, etag, http_date). Raises on any non-200."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def _refuse(self, req, fp, code, msg, headers, newurl=None):
+        location = newurl or headers.get("location") or headers.get("uri") or ""
+        detail = f"Refusing HTTP redirect ({code})"
+        if location:
+            detail += f" to {location}"
+        raise urllib.error.HTTPError(req.full_url, code, detail, headers, fp)
+
+    redirect_request = _refuse
+    http_error_301 = _refuse
+    http_error_302 = _refuse
+    http_error_303 = _refuse
+    http_error_307 = _refuse
+    http_error_308 = _refuse
+
+
+def fetch(
+    url: str, *, max_bytes: int = MAX_RESPONSE_BYTES
+) -> tuple[dict[str, Any], str | None, str | None]:
+    """Return (payload, etag, http_date). Refuses redirects and oversized bodies."""
     req = urllib.request.Request(
         url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=60) as resp:
         if resp.status != 200:
             raise RuntimeError(f"{url} returned HTTP {resp.status}")
-        raw = resp.read()
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise RuntimeError(
+                f"{url} exceeded maximum response size of {max_bytes} bytes"
+            )
         etag = resp.headers.get("ETag")
         http_date = resp.headers.get("Date")
     return json.loads(raw), etag, http_date
+
+
+def write_atomic(path: str | Path, text: str) -> None:
+    """Write UTF-8 text atomically via a same-directory temp file and os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def extract(catalog: dict[str, Any], endpoint_ids: tuple[str, ...]) -> dict[str, Any]:
@@ -211,8 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out == "-":
         sys.stdout.write(text)
     else:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        write_atomic(args.out, text)
         total = sum(len(p["models"]) for p in data.values())
         print(
             f"wrote {args.out}: {len(data)} endpoint(s), {total} model(s), "

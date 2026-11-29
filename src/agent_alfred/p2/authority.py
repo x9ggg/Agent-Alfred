@@ -9,10 +9,10 @@ import secrets
 from copy import deepcopy
 from datetime import timedelta
 
-from agent_alfred.evals.acceptance.admission import (
+from agent_alfred.p2.proposal import (
     proposal as p1_proposal,
 )
-from agent_alfred.evals.acceptance.admission import (
+from agent_alfred.p2.proposal import (
     validate_proposal_shape,
 )
 

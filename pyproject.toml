@@ -49,6 +49,7 @@ agent-alfred = "agent_alfred.gateway.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_alfred"]
+exclude = ["src/agent_alfred/evals"]
 
 [tool.ruff]
 target-version = "py314"
@@ -79,4 +80,15 @@ markers = [
 ]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/tmp", "/output", "/node_modules", "/.venv"]
+exclude = [
+    "/tmp",
+    "/output",
+    "/node_modules",
+    "/.venv",
+    "/docs",
+    "/.scratch",
+    "/src/agent_alfred/evals",
+    "/infra",
+    "/native",
+    "/tests",
+]

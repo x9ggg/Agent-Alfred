@@ -8,6 +8,7 @@ from datetime import datetime
 
 from agent_alfred.clock import SystemClock
 from agent_alfred.model import ModelCallInterrupted, ModelError
+from agent_alfred.p2.proposal import binding as binding
 from agent_alfred.resource_rollback import (
     ConstructionOwner,
     ResumableRollback,
@@ -15,46 +16,7 @@ from agent_alfred.resource_rollback import (
 )
 
 from .execution_policy import bind_client, policy
-from .schema import digest, judge_model, validate
-
-
-def binding(batch):
-    value = {
-        "batch_id": batch["batch_id"],
-        "phase": batch["phase"],
-        "candidate_id": batch["candidate_id"],
-        "cases": digest(batch["cases"]),
-        "profiles": digest(batch["profiles"]),
-        "judge_profile": digest(batch.get("judge_profile")),
-        "rubric": digest(batch["rubric"]),
-    }
-
-    if batch["schema_version"] in (3, 4):
-        value.update(
-            {
-                key: digest(batch.get(key))
-                for key in (
-                    "semantic_rubric",
-                    "review_policy",
-                    "aggregation_policy",
-                    "seen_families",
-                )
-            }
-        )
-    if batch["schema_version"] == 4:
-        value.update(
-            {
-                k: digest(batch[k])
-                for k in (
-                    "manifest",
-                    "seen_materials",
-                    "judge_tests",
-                    "summaries",
-                    "user_decisions",
-                )
-            }
-        )
-    return value
+from .schema import judge_model, validate
 
 
 def validate_authorization(auth, expected_binding):

@@ -215,10 +215,13 @@ def engineering(batch):
         judged = assess_gate(gate, batch["candidate_id"])
         if name == "installations":
             prefix = "src/agent_alfred/"
+            evals_prefix = "src/agent_alfred/evals/"
             expected = {
                 name[len(prefix) :]: info.get("sha256")
                 for name, info in batch["candidate"]["files"].items()
-                if name.startswith(prefix) and info.get("kind") == "file"
+                if name.startswith(prefix)
+                and not name.startswith(evals_prefix)
+                and info.get("kind") == "file"
             }
             if not expected or any(
                 row.get("package_files") != expected

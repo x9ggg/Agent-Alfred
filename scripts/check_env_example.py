@@ -114,6 +114,7 @@ def normalized_env_value(raw: str) -> str:
 def parse_env_example(text: str) -> tuple[dict[str, str], list[str]]:
     """Parse KEY=VALUE lines. Comments are ignored. All values must be empty."""
     keys: dict[str, str] = {}
+    seen_line: dict[str, int] = {}
     errors: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
@@ -131,7 +132,14 @@ def parse_env_example(text: str) -> tuple[dict[str, str], list[str]]:
                 f"{ENV_EXAMPLE}:{lineno}: {key} has a non-empty value "
                 "(secrets must not be committed)"
             )
-        keys[key] = value
+        if key in seen_line:
+            errors.append(
+                f"{ENV_EXAMPLE}:{lineno}: duplicate key {key} "
+                f"(first defined on line {seen_line[key]})"
+            )
+        else:
+            seen_line[key] = lineno
+            keys[key] = value
     return keys, errors
 
 

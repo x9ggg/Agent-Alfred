@@ -21,6 +21,9 @@ from agent_alfred.runtime.host import SubmitRequest
 root = Path.cwd()
 package = Path(__import__('agent_alfred').__file__).resolve().parent
 assert package.is_relative_to(Path(sys.prefix).resolve())
+assert not (package / "evals").exists()
+import agent_alfred.p2.authority as _p2_authority
+assert Path(_p2_authority.__file__).resolve().is_relative_to(package)
 expected = json.loads(Path(sys.argv[2]).read_text())
 for relative, expected_hash in expected.items():
     actual_hash = hashlib.sha256((package / relative).read_bytes()).hexdigest()
@@ -240,7 +243,10 @@ def main():
     expected = {
         str(p.relative_to(package_root)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in package_root.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+        if p.is_file()
+        and "__pycache__" not in p.parts
+        and p.suffix != ".pyc"
+        and "evals" not in p.relative_to(package_root).parts
     }
     results = []
     for artifact in artifacts:
