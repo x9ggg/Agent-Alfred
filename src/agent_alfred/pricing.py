@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -27,6 +27,38 @@ BILLING = (
 NECESSARY = ("uncached_input", "output")
 INPUT_DIMS = ("uncached_input", "cache_read", "cache_write")
 PER_MILLION = Decimal("1000000")
+MAX_REPORTED_DIGITS = 4096
+
+
+def valid_reported_decimal(amount: Decimal) -> bool:
+    """Return True when amount is non-negative, finite, and within digit bounds."""
+    if not amount.is_finite() or amount < 0:
+        return False
+    _, digits, exponent = amount.as_tuple()
+    integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
+    return integer_digits + max(-exponent, 0) <= MAX_REPORTED_DIGITS
+
+
+def decimal_add(left: Decimal, right: Decimal) -> Decimal:
+    """Add two Decimals without 28-digit default-context rounding loss."""
+    left_adj = 0 if left.is_zero() else left.adjusted()
+    right_adj = 0 if right.is_zero() else right.adjusted()
+    left_exp = (
+        0
+        if left.is_zero() and left.as_tuple().exponent > 0
+        else left.as_tuple().exponent
+    )
+    right_exp = (
+        0
+        if right.is_zero() and right.as_tuple().exponent > 0
+        else right.as_tuple().exponent
+    )
+    prec = max(left_adj, right_adj, 0) - min(left_exp, right_exp, 0) + 2
+    if prec > MAX_REPORTED_DIGITS * 2 + 16:
+        raise ValueError("decimal_precision_exceeded")
+    with localcontext() as context:
+        context.prec = prec
+        return left + right
 
 
 @dataclass(frozen=True)
@@ -179,7 +211,7 @@ def project_cost(
         if quote is None or not quote.unit_price.is_finite() or quote.unit_price < 0:
             return {"state": "unknown"}
         amount = Decimal(count) * quote.unit_price / PER_MILLION
-        total += amount
+        total = decimal_add(total, amount)
         item: dict[str, Any] = {
             "dimension": dim,
             "tokens": count,
@@ -212,11 +244,7 @@ def _reported_amount(value: object) -> Decimal | None:
         amount = Decimal(str(value))
     except InvalidOperation:
         return None
-    if not amount.is_finite() or amount < 0:
-        return None
-    _, digits, exponent = amount.as_tuple()
-    integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
-    if integer_digits + max(-exponent, 0) > 4096:
+    if not valid_reported_decimal(amount):
         return None
     return amount
 

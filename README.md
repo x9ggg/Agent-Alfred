@@ -4,7 +4,7 @@
 
 Agent-Alfred 是本地优先的单用户 AI 助手。CLI 与浏览器共用一个运行进程；你可以继续历史对话、管理长期记忆、接入自定义模型端点，并查看每次运行的过程、保存状态和费用。本地优先指状态保存在本机，模型请求仍会发往你配置的服务。
 
-[快速开始](#快速开始) · [自定义模型端点](#自定义模型端点) · [常用操作](#常用操作) · [开发文档](docs/dashboard.md) · [CI](https://github.com/nineofoursyrup/Agent-Alfred/actions/workflows/ci.yml)
+[快速开始](#快速开始) · [自定义模型端点](#自定义模型端点) · [常用操作](#常用操作) · [开发与验证](#开发与进一步阅读) · [CI](https://github.com/nineofoursyrup/Agent-Alfred/actions/workflows/ci.yml)
 
 [![Agent-Alfred Dashboard：左侧十页导航、中央总览和右侧主对话面板](docs/assets/overview-1440x900.jpg)](docs/assets/overview-1440x900.jpg)
 
@@ -101,8 +101,6 @@ uv run --locked agent-alfred --serve
 - 编辑配置只影响后续获准的 Run；进行中的 Run 保留已捕获的配置。删除前需解除主／辅助指派及钉选引用，历史运行和账目保留。
 - 当前支持上述两种协议，**不支持 OpenAI Responses**。
 
-安装升级、环境重读、目录规则、删除和保存失败恢复见[自定义模型端点使用说明](docs/custom-model-endpoints.md)。
-
 ## Dashboard 页面
 
 页面地址接在 `http://127.0.0.1:7717` 后。主对话在切页时保留；浏览器标签页各自保留所选会话和草稿，终端与网页不会自动选择同一个会话。
@@ -186,7 +184,7 @@ uv run --locked agent-alfred \
 
 **使用 Skill**
 
-按[Skill 使用说明](docs/skills.md)安装本地流程后，在消息第一行指定名称，下一行填写任务：
+将 [checklist 示例](docs/examples/skills/checklist/SKILL.md) 复制到 `~/.agent_alfred/skills/checklist/SKILL.md` 并重启后，在消息第一行指定名称，下一行填写任务：
 
 ```text
 /skills checklist
@@ -264,7 +262,7 @@ uv run --locked agent-alfred --serve \
 - **本机单用户**：Dashboard 只监听 `127.0.0.1`，没有远程多用户及登录鉴权方案；当前入口为 CLI 和 Web。
 - **终端为逐行 REPL**：没有全屏 TUI 或逐 Token 终端呈现；无 `--tui`、`--model`、`--api-key` 参数，模型在 Dashboard 指派。
 - **两种调用协议**：Chat Completions 与 Anthropic Messages；目录可见不代表所有模型都支持调用。
-- **工程验收已完成，真实兼容性按服务确认**：当前交付含十页 Dashboard 和自定义模型端点。离线测试与 CI 不证明特定 provider 的真实质量、连通性或计费；验收含义见[当前工程验收合同](docs/acceptance/AGENT-ONLY-CLOSEOUT.md)。
+- **工程验收已完成，真实兼容性按服务确认**：当前交付含十页 Dashboard 和自定义模型端点。离线测试与 CI 不证明特定 provider 的真实质量、连通性或计费。
 - **移动端验证范围有限**：已覆盖窄视口与触控模拟；iOS Safari 和真实移动软键盘尚未验收。
 
 ## 常见问题
@@ -279,7 +277,7 @@ uv run --locked agent-alfred --serve \
 | `Admission failed (unknown_session)` | 核对完整 Session ID 与状态目录 |
 | 发送按钮不可用 | 显式新建／继续会话，并检查连接、忙碌和记录服务提示 |
 | 回复未保存或 `Recording unavailable` | 到“运行”核对记录状态，保留回复并排查本地存储 |
-| 端点保存结果未知或 `saved / not_applied` | 按[端点恢复说明](docs/custom-model-endpoints.md#保存结果与恢复)核对，避免盲目重复提交 |
+| 端点保存结果未知或 `saved / not_applied` | 按连接页提示重读 `.env` 或重启核对当前版本与回执，避免盲目重复提交 |
 
 macOS 可用 `lsof -nP -iTCP:7717 -sTCP:LISTEN` 查看默认端口监听进程；当前实例信息位于状态目录的 `dashboard.json`。
 
@@ -293,11 +291,4 @@ npm ci --ignore-scripts
 npx playwright install chromium
 ```
 
-Python、浏览器、构建与安装检查以 [CI 工作流](.github/workflows/ci.yml)为准，常用命令见[Dashboard 开发与验证](docs/dashboard.md)。默认测试排除 `requires_key`，不会把真实密钥测试作为离线门禁。
-
-- [自定义模型端点：配置、升级、目录与恢复](docs/custom-model-endpoints.md)
-- [Skill：安装、明确选择与自动选择](docs/skills.md)
-- [环境变量模板](.env.example)
-- [消息分流统计](docs/routing-statistics.md)
-- [领域术语与运行语义](CONTEXT.md)
-- [设计决策记录](docs/adr/)
+Python、浏览器、构建与安装检查以 [CI 工作流](.github/workflows/ci.yml)为准；环境变量模板见 [.env.example](.env.example)。默认测试排除 `requires_key`，不会把真实密钥测试作为离线门禁。

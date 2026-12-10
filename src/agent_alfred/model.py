@@ -118,6 +118,10 @@ class ModelResult:
             raise ValueError("ModelResult needs exactly one of response or final_error")
 
 
+class OverallDeadlineExceeded(Exception):
+    """No network request was sent; the run-level deadline has elapsed."""
+
+
 class ModelCallInterrupted(BaseException):
     """A local/control failure after real Attempts, with their authoritative ledger.
 

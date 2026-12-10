@@ -1,15 +1,4 @@
 # Agent-Alfred
 
-## Agent skills
-
-### Issue tracker
-
-Issues live as GitHub Issues in this repo's remote, driven through the `gh` CLI. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-The five canonical triage roles, each label string equal to its role name. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: one `CONTEXT.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+- Preserve epistemic tri-states: never coerce unproven usage, cost, external tool outcome, or Run state into `0`, empty output, or `supported`.
+- Keep independent domain axes separate rather than collapsing status booleans; if a change conflicts with `scripts/check_architecture.py` or an existing contract, surface the conflict explicitly.

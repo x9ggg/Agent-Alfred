@@ -6,11 +6,19 @@ import threading
 import uuid
 from contextlib import closing
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent_alfred.clock import format_instant
-from agent_alfred.pricing import BILLING, project_cost
+from agent_alfred.pricing import (
+    BILLING,
+    decimal_add,
+    project_cost,
+    valid_reported_decimal,
+)
+from agent_alfred.pricing import (
+    MAX_REPORTED_DIGITS as MAX_REPORTED_DIGITS,
+)
 from agent_alfred.runtime.telemetry import finalization_metadata
 
 TOKENS = (
@@ -21,15 +29,7 @@ TOKENS = (
     "output_tokens",
     "reasoning_tokens",
 )
-MAX_REPORTED_DIGITS = 4096
-
-
-def _valid_reported_decimal(amount: Decimal) -> bool:
-    if not amount.is_finite() or amount < 0:
-        return False
-    _, digits, exponent = amount.as_tuple()
-    integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
-    return integer_digits + max(-exponent, 0) <= MAX_REPORTED_DIGITS
+_valid_reported_decimal = valid_reported_decimal
 
 
 class AccountingError(ValueError):
@@ -138,25 +138,7 @@ def safe_attempt(raw, prices, at):
     }
 
 
-def _decimal_add(left: Decimal, right: Decimal) -> Decimal:
-    left_adj = 0 if left.is_zero() else left.adjusted()
-    right_adj = 0 if right.is_zero() else right.adjusted()
-    left_exp = (
-        0
-        if left.is_zero() and left.as_tuple().exponent > 0
-        else left.as_tuple().exponent
-    )
-    right_exp = (
-        0
-        if right.is_zero() and right.as_tuple().exponent > 0
-        else right.as_tuple().exponent
-    )
-    prec = max(left_adj, right_adj, 0) - min(left_exp, right_exp, 0) + 2
-    if prec > MAX_REPORTED_DIGITS * 2 + 16:
-        raise ValueError("decimal_precision_exceeded")
-    with localcontext() as context:
-        context.prec = prec
-        return left + right
+_decimal_add = decimal_add
 
 
 def _check_cancel(cancelled):

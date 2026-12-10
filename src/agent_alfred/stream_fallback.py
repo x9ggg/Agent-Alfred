@@ -11,13 +11,10 @@ from agent_alfred.model import (
     ModelClient,
     ModelRequest,
     ModelResult,
+    OverallDeadlineExceeded,
     mark_final_error_non_retryable,
     preserve_model_attempts,
 )
-
-
-class OverallDeadlineExceeded(Exception):
-    """No network request was sent; the run-level deadline has elapsed."""
 
 
 class StreamFallback:

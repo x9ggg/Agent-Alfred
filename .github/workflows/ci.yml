@@ -44,6 +44,9 @@ jobs:
       - name: .env.example consistency check
         run: uv run --no-sync python scripts/check_env_example.py
 
+      - name: Architectural and domain invariant checks
+        run: uv run --no-sync python scripts/check_architecture.py
+
       - name: Install Node for Dashboard checks
         uses: actions/setup-node@v4
         with:

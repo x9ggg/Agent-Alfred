@@ -1,5 +1,4 @@
-/* Claude Design Syrup Dashboard, version 1786950414092924; ADR-0049.
-   Shared roles and recipes: docs/design/issue-122/RECIPES.md. Same-origin only. */
+/* Claude Design Syrup Dashboard, version 1786950414092924. Same-origin only. */
 :root {
  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif;
  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;

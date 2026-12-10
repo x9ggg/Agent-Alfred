@@ -28,6 +28,7 @@ from agent_alfred.model import (
     ModelRef,
     ModelRequest,
     ModelResult,
+    OverallDeadlineExceeded,
     StopReason,
 )
 from agent_alfred.outcomes import RunOutcome
@@ -38,7 +39,6 @@ from agent_alfred.settings import (
     OVERALL_DEADLINE_TEXT,
     Settings,
 )
-from agent_alfred.stream_fallback import OverallDeadlineExceeded
 from agent_alfred.tools import ToolContext
 
 UNSET_DEADLINE = object()
