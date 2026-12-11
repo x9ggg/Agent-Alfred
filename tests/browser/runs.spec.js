@@ -236,7 +236,7 @@ test("aborted attempts stay in publication position and unknown cost never has a
 }) => {
   const run = {
     run_id: "system-run",
-    purpose: "&lt;future-purpose&gt;",
+    purpose: "<future-purpose>",
     filter: "system",
     phase: "finished",
     outcome: "failed",
@@ -327,7 +327,8 @@ test("aborted attempts stay in publication position and unknown cost never has a
   );
   await page.goto("/runs/system-run?filter=chat");
   await expect(page.getByRole("region", { name: "运行摘要" })).toContainText("系统运行");
-  await expect(page.getByRole("main")).toContainText("<future-purpose>");
+  await expect(page.getByRole("main")).toContainText("<future-purpose>（未知用途）");
+  await expect(page.locator("future-purpose")).toHaveCount(0);
   const detail = page.getByRole("region", { name: "运行过程" });
   const summaries = detail.locator("details.attempt > summary .run-attempt-label");
   await expect(summaries).toHaveText([

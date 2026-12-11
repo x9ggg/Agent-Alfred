@@ -33,19 +33,28 @@ test('Overview, Run list and details distinguish all known purposes from an unkn
     run_id: new URL(route.request().url()).searchParams.get('run_id'),
     trace_status: 'unavailable', events: [], attempts: [],
   }}));
+  let overviewReads = 0;
   await page.route('**/api/overview/recent-runs?*', async route => {
     const response = await route.fetch();
     const body = await response.json();
-    await route.fulfill({response, json: {...body, runs}});
+    const windowRuns = overviewReads++ === 0 ? runs : runs.slice(1);
+    await route.fulfill({response, json: {...body, runs: windowRuns}});
   });
 
   await page.goto('/overview');
-  await expect(page.locator('.overview-run')).toHaveCount(purposes.length);
-  for (const [purpose, label, runId] of purposes) {
-    const card = page.locator(`.overview-run[data-run-id="${runId}"]`);
-    await expect(card).toContainText(label ?? `未知用途：${purpose}`);
-    await expect(card.locator('img')).toHaveCount(0);
-    if (label !== null) await expect(card).not.toContainText('未知用途');
+  // Overview caps finished history cards at 5; verify the first 5 purposes,
+  // then refresh the window to verify the 6th HTML-character unknown purpose.
+  for (const [index, windowPurposes] of [purposes.slice(0, 5), purposes.slice(1, 6)].entries()) {
+    if (index > 0) {
+      await page.getByRole('button', {name: '刷新最近运行', exact: true}).click();
+    }
+    await expect(page.locator('.overview-run')).toHaveCount(5);
+    for (const [purpose, label, runId] of windowPurposes) {
+      const card = page.locator(`.overview-run[data-run-id="${runId}"]`);
+      await expect(card).toContainText(label ?? `未知用途：${purpose}`);
+      await expect(card.locator('img')).toHaveCount(0);
+      if (label !== null) await expect(card).not.toContainText('未知用途');
+    }
   }
   await page.getByRole('link', {name: '查看全部运行', exact: true}).click();
   for (const [purpose, label, runId] of purposes) {
