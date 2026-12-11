@@ -4,6 +4,7 @@ import hashlib
 import json
 import threading
 import uuid
+from collections.abc import Mapping
 from contextlib import closing
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -204,12 +205,14 @@ def summary(rows, *, cancelled=None):
                     "unconfirmed": "unconfirmed_starts",
                 }.get(tool["start_confirmation"], "unconfirmed_starts")
             ] += 1
-            cost = tool["cost"]
-            kind = (
-                cost.get("kind", "unrecorded")
-                if isinstance(cost, dict)
-                else "unrecorded"
-            )
+            cost = tool.get("cost")
+            if cost is None:
+                kind = "unrecorded"
+            elif isinstance(cost, Mapping):
+                raw_kind = cost.get("kind", "unrecorded")
+                kind = raw_kind if type(raw_kind) is str else "unknown"
+            else:
+                kind = "unknown"
             if kind == "reported":
                 try:
                     raw_units = cost["units"]
@@ -220,7 +223,9 @@ def summary(rows, *, cancelled=None):
                     amount = Decimal(raw_units)
                     if (
                         not _valid_reported_decimal(amount)
+                        or type(cost.get("service")) is not str
                         or not cost["service"]
+                        or type(cost.get("unit")) is not str
                         or not cost["unit"]
                     ):
                         raise ValueError("invalid_cost")

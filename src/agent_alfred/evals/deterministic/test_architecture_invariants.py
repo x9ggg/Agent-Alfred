@@ -209,3 +209,47 @@ def test_public_decimal_helpers_and_calendar_replay_mismatch_contract(
         assert mismatch.code == "execution_error"
     finally:
         host.close()
+
+
+def test_accounting_summary_separates_unrecorded_none_from_corrupt_tool_costs() -> None:
+    from agent_alfred.runtime.accounting import summary
+
+    result = summary(
+        [
+            {
+                "coverage": [],
+                "attempts": [],
+                "tools": [
+                    {"start_confirmation": "confirmed", "cost": None},
+                    {"start_confirmation": "confirmed", "cost": {}},
+                    {"start_confirmation": "confirmed", "cost": "corrupt-payload"},
+                    {"start_confirmation": "confirmed", "cost": 42},
+                    {
+                        "start_confirmation": "confirmed",
+                        "cost": {
+                            "kind": "reported",
+                            "service": 123,
+                            "unit": "credits",
+                            "units": "1",
+                        },
+                    },
+                    {
+                        "start_confirmation": "confirmed",
+                        "cost": {
+                            "kind": "reported",
+                            "service": "tavily",
+                            "unit": 999,
+                            "units": "1",
+                        },
+                    },
+                ],
+            }
+        ]
+    )
+    assert result["tool_cost_states"] == {
+        "not_billable": 0,
+        "reported": 0,
+        "unknown": 4,
+        "unrecorded": 2,
+    }
+    assert result["tool_costs"] == []
