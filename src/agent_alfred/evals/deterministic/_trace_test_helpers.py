@@ -14,6 +14,7 @@ module. It holds no tests, only the two helpers below.
 from __future__ import annotations
 
 import contextlib
+import gc
 import os
 import threading
 from collections.abc import Iterator
@@ -33,6 +34,7 @@ def _open_fd_count() -> int:
     platform probe; a silent zero here would read as "no fd grew" and turn
     the leak assertions into no-ops.
     """
+    gc.collect()
     for candidate in ("/dev/fd", "/proc/self/fd"):
         try:
             return len(os.listdir(candidate))
