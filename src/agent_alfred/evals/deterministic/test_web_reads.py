@@ -1675,7 +1675,16 @@ def test_mainbar_never_sends_historic_telemetry_to_the_browser() -> None:
         session_page = host.open_session(
             "s-historic-telemetry", page_size=10
         )
-        assert session_page.messages[0].telemetry == legacy_telemetry
+        assert session_page.messages[0].telemetry == {
+            "authorization": "***",
+            "api_key": "***",
+            "detail": "***",
+        }
+        stored_raw = conn.execute(
+            "SELECT telemetry FROM agent_log WHERE session_id = ?",
+            ("s-historic-telemetry",),
+        ).fetchone()[0]
+        assert json.loads(stored_raw) == legacy_telemetry
         historic_item = host.mainbar_pairs(
             session_id="s-historic-telemetry"
         ).items[0]
