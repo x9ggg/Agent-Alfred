@@ -132,7 +132,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # routing.spec.js CE-01 compares against a pinned pre-routing ancestor.
+          fetch-depth: 0
 
       - name: Install CPython (Database requires its shared SQLite C API)
         uses: actions/setup-python@v6

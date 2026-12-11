@@ -7,7 +7,7 @@ import json
 import os
 import re
 import sqlite3
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import pytest
 
@@ -734,20 +734,36 @@ def test_calendar_entry_check_rejects_strings_sqlite_cannot_parse_as_instants() 
 
 def test_calendar_entry_accepts_every_zone_name_zoneinfo_can_load() -> None:
     # The regression: the CHECK demanded an interior '/' for anything but 'UTC',
-    # which rejected every slashless tzdata key. Each name is handed to ZoneInfo
-    # first, so this list cannot drift into names that only look plausible --
-    # and half of it has no '/' at all, which is where the false negative was.
+    # which rejected every slashless tzdata key. Test every zone the host's
+    # zoneinfo database actually ships (both slashless and hierarchical), plus
+    # explicit legacy slashless POSIX keys that distros without tzdata-legacy
+    # (e.g. Ubuntu 26.04+) omit from /usr/share/zoneinfo.
     conn = _migrate()
-    slashless = ("UTC", "GMT", "CET", "EST", "MST", "Factory", "CST6CDT", "EST5EDT")
-    with_slash = (
+    loadable = sorted(available_timezones())
+    assert {"UTC", "GMT"} <= {z for z in loadable if "/" not in z}
+    with_slash = {
         "Asia/Shanghai",
         "America/New_York",
         "Etc/GMT+8",
         "Etc/GMT-8",
         "America/Argentina/Buenos_Aires",
-    )
-    for zone in (*slashless, *with_slash):
+    }
+    assert with_slash <= set(loadable)
+    for zone in loadable:
         assert ZoneInfo(zone) is not None
+
+    legacy_slashless = (
+        "UTC",
+        "GMT",
+        "CET",
+        "EST",
+        "MST",
+        "Factory",
+        "CST6CDT",
+        "EST5EDT",
+    )
+    candidates = sorted(set(loadable) | set(legacy_slashless))
+    for zone in candidates:
         conn.execute(
             """INSERT INTO calendar_entries (
                  title, starts_at, iana_time_zone, created_at
@@ -757,7 +773,7 @@ def test_calendar_entry_accepts_every_zone_name_zoneinfo_can_load() -> None:
     stored = {
         row[0] for row in conn.execute("SELECT iana_time_zone FROM calendar_entries")
     }
-    assert stored == {*slashless, *with_slash}
+    assert stored == set(candidates)
     conn.close()
 
 
