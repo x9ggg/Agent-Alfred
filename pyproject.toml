@@ -39,6 +39,7 @@ otel = [
 search = []
 dev = [
     "boto3>=1.42,<2", # Offline P2 SDK request and error-contract tests.
+    "mypy>=1.20,<2",
     "ruff==0.16.4",
     "pytest>=9.1.1",
     "tokenizers==0.22.2",
@@ -78,6 +79,38 @@ addopts = ["-m", "not requires_key"]
 markers = [
     "requires_key: needs a named environment variable (API key); skip if unset, never fail the default run",
 ]
+
+[tool.mypy]
+python_version = "3.14"
+mypy_path = ["src"]
+files = [
+    "src/agent_alfred/revisions.py",
+    "src/agent_alfred/outcomes.py",
+    "src/agent_alfred/run_phases.py",
+    "src/agent_alfred/session_validity.py",
+    "src/agent_alfred/_schema/contracts.py",
+    "src/agent_alfred/_schema/activity.py",
+    "src/agent_alfred/clock.py",
+    "src/agent_alfred/messages.py",
+    "src/agent_alfred/events.py",
+    "src/agent_alfred/pricing.py",
+    "src/agent_alfred/model.py",
+    "src/agent_alfred/memory/types.py",
+    "src/agent_alfred/runtime/recording_state.py",
+    "src/agent_alfred/runtime/accounting.py",
+]
+follow_imports = "silent"
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_decorators = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+strict_equality = true
+extra_checks = true
+show_error_codes = true
 
 [tool.hatch.build.targets.sdist]
 exclude = [

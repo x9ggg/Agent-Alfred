@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, cast, get_args, overload
+from typing import Literal, get_args, overload
 
 RunOutcome = Literal["completed", "max_steps", "failed", "interrupted"]
 RUN_OUTCOMES: tuple[RunOutcome, ...] = get_args(RunOutcome)
@@ -34,4 +34,4 @@ def parse_run_outcome(
         raise ValueError("run outcome is required")
     if not isinstance(value, str) or value not in RUN_OUTCOMES:
         raise ValueError(f"invalid run outcome: {value!r}")
-    return cast(RunOutcome, value)
+    return value

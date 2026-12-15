@@ -34,7 +34,7 @@ class FakeClock:
         monotonic_value: float = 0.0,
         wall: datetime | None = None,
         local: datetime | None = None,
-    ):
+    ) -> None:
         self.monotonic_value = monotonic_value
         self.wall = wall or datetime(2026, 8, 28, 12, 0, tzinfo=timezone.utc)
         self.local = local or self.wall

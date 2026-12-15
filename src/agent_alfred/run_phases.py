@@ -16,7 +16,7 @@ def parse_run_phase(value: object) -> RunPhase:
     """Validate and narrow a value crossing a Run lifecycle boundary."""
     if not isinstance(value, str):
         raise ValueError(f"invalid run phase: {value!r}")
-    if value == "accepted" or value == "running" or value == "finished":
+    if value in RUN_PHASES:
         return value
     raise ValueError(f"invalid run phase: {value!r}")
 

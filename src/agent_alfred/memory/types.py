@@ -39,10 +39,11 @@ def origin_json(origin: Origin) -> dict[str, str]:
 
 
 def parse_origin(value: dict[str, str]) -> Origin:
+    result: Origin
     match value:
         case {"type": "consolidation", "batch_id": batch_id}:
             result = ConsolidationOrigin(batch_id)
-        case {"type": "manual", "source": source} if source in ("cli", "web"):
+        case {"type": "manual", "source": ("cli" | "web") as source}:
             result = ManualOrigin(source)
         case {"type": "tool", "call_id": call_id}:
             result = ToolOrigin(call_id)

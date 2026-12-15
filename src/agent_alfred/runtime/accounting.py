@@ -1,18 +1,23 @@
 """Immutable body-free accounting views; explicit expiry, never partial membership."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from agent_alfred.clock import format_instant
+from agent_alfred.clock import Clock, format_instant
 from agent_alfred.pricing import (
     BILLING,
+    PriceBook,
+    PriceQuote,
     decimal_add,
     project_cost,
     valid_reported_decimal,
@@ -33,11 +38,14 @@ TOKENS = (
 _valid_reported_decimal = valid_reported_decimal
 
 
+CancelCheck = Callable[[], object] | None
+
+
 class AccountingError(ValueError):
     pass
 
 
-def normalize_filters(value, now):
+def normalize_filters(value: Any, now: datetime) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) - {
         "range",
         "timezone",
@@ -72,7 +80,7 @@ def normalize_filters(value, now):
             raise AccountingError("invalid_interval")
     else:
         raise AccountingError("invalid_range")
-    result = {
+    result: dict[str, Any] = {
         k: value[k] for k in ("session_id", "purpose", "tool", "run_id") if value.get(k)
     }
     if any(type(v) is not str for v in result.values()):
@@ -91,8 +99,14 @@ def normalize_filters(value, now):
 
 
 class FrozenPrices:
-    def __init__(self, prices, identities, *, cancelled=None):
-        self.values = {}
+    def __init__(
+        self,
+        prices: PriceBook,
+        identities: Iterable[tuple[str, str]],
+        *,
+        cancelled: CancelCheck = None,
+    ) -> None:
+        self.values: dict[tuple[str, str, str], PriceQuote | None] = {}
         for endpoint, model in sorted(identities):
             for dimension, _ in BILLING:
                 _check_cancel(cancelled)
@@ -100,61 +114,91 @@ class FrozenPrices:
                     endpoint, model, dimension
                 )
 
-    def quote(self, endpoint_id, model_id, dimension):
+    def quote(
+        self, endpoint_id: str, model_id: str, dimension: str
+    ) -> PriceQuote | None:
         return self.values.get((endpoint_id, model_id, dimension))
 
 
-def safe_attempt(raw, prices, at):
+def safe_attempt(
+    raw: Any, prices: PriceBook, at: str | None
+) -> dict[str, Any]:
     if not isinstance(raw, dict) or not isinstance(raw.get("attempt_id"), str):
         raise ValueError("invalid_attempt")
     usage = raw.get("usage")
     if not isinstance(usage, dict):
         usage = {}
-    safe = {}
+    safe: dict[str, Any] = {}
     for key in TOKENS:
         value = usage.get(key)
         safe[key] = value if type(value) is int and value >= 0 else None
-    value = usage.get("endpoint_reported_cost_usd")
-    if type(value) in (str, int):
+    reported_cost = usage.get("endpoint_reported_cost_usd")
+    if type(reported_cost) is str or type(reported_cost) is int:
         try:
-            amount = Decimal(value)
+            amount = Decimal(reported_cost)
             if _valid_reported_decimal(amount):
                 safe["endpoint_reported_cost_usd"] = format(amount, "f")
         except InvalidOperation:
             pass
-    model = raw.get("model")
-    if not isinstance(model, dict) or any(
-        type(model.get(k)) is not str for k in ("endpoint_id", "model_id")
+    raw_model = raw.get("model")
+    endpoint_id: str | None
+    model_id: str | None
+    if (
+        isinstance(raw_model, dict)
+        and type(raw_model.get("endpoint_id")) is str
+        and type(raw_model.get("model_id")) is str
     ):
-        model = {"endpoint_id": None, "model_id": None}
-    model = {k: model[k] for k in ("endpoint_id", "model_id")}
+        endpoint_id = raw_model["endpoint_id"]
+        model_id = raw_model["model_id"]
+    else:
+        endpoint_id = None
+        model_id = None
+    model_info: dict[str, str | None] = {
+        "endpoint_id": endpoint_id,
+        "model_id": model_id,
+    }
     return {
         "attempt_id": raw["attempt_id"],
         "outcome": raw.get("outcome")
         if raw.get("outcome") in ("committed", "aborted")
         else "unrecorded",
-        "model": {k: model[k] for k in ("endpoint_id", "model_id")},
+        "model": dict(model_info),
         "usage": safe,
-        "cost": project_cost(safe, prices, **model, computed_at=at),
+        "cost": project_cost(
+            safe,
+            prices,
+            endpoint_id=endpoint_id,
+            model_id=model_id,
+            computed_at=at,
+        ),
     }
 
 
 _decimal_add = decimal_add
 
 
-def _check_cancel(cancelled):
+def _check_cancel(cancelled: CancelCheck) -> None:
     if cancelled is not None and cancelled():
         raise AccountingError("read_cancelled")
 
 
-def summary(rows, *, cancelled=None):
-    result = {
+def summary(
+    rows: Sequence[Mapping[str, Any]], *, cancelled: CancelCheck = None
+) -> dict[str, Any]:
+    price_sources: dict[str, int] = {}
+    tokens: dict[str, dict[str, int]] = {
+        k: {"known": 0, "missing_attempts": 0} for k in TOKENS
+    }
+    tool_cost_states: dict[str, int] = {
+        k: 0 for k in ("not_billable", "reported", "unknown", "unrecorded")
+    }
+    result: dict[str, Any] = {
         "run_count": len(rows),
         "attempt_count": 0,
         "unknown_cost_attempts": 0,
         "exact_attempts": 0,
         "estimated_attempts": 0,
-        "price_sources": {},
+        "price_sources": price_sources,
         "stale_price_attempts": 0,
         "tiered_price_attempts": 0,
         "incomplete_runs": 0,
@@ -162,13 +206,11 @@ def summary(rows, *, cancelled=None):
         "confirmed_starts": 0,
         "not_started": 0,
         "unconfirmed_starts": 0,
-        "tokens": {k: {"known": 0, "missing_attempts": 0} for k in TOKENS},
-        "tool_cost_states": {
-            k: 0 for k in ("not_billable", "reported", "unknown", "unrecorded")
-        },
+        "tokens": tokens,
+        "tool_cost_states": tool_cost_states,
     }
     exact = estimated = Decimal(0)
-    groups = {}
+    groups: dict[tuple[str, str], Decimal] = {}
     for row in rows:
         _check_cancel(cancelled)
         result["incomplete_runs"] += bool(row["coverage"])
@@ -183,8 +225,7 @@ def summary(rows, *, cancelled=None):
                 result["estimated_attempts"] += 1
                 components = cost["price_components"]
                 for source in {item["source"] for item in components}:
-                    sources = result["price_sources"]
-                    sources[source] = sources.get(source, 0) + 1
+                    price_sources[source] = price_sources.get(source, 0) + 1
                 result["stale_price_attempts"] += any(c["stale"] for c in components)
                 result["tiered_price_attempts"] += any(c["tiered"] for c in components)
                 estimated = _decimal_add(estimated, Decimal(cost["amount"]))
@@ -192,7 +233,7 @@ def summary(rows, *, cancelled=None):
                 result["unknown_cost_attempts"] += 1
             for key in TOKENS:
                 value = attempt["usage"][key]
-                result["tokens"][key][
+                tokens[key][
                     "missing_attempts" if value is None else "known"
                 ] += 1 if value is None else value
         for tool in row["tools"]:
@@ -221,23 +262,25 @@ def summary(rows, *, cancelled=None):
                     ):
                         raise ValueError("invalid_cost")
                     amount = Decimal(raw_units)
+                    service = cost.get("service")
+                    unit = cost.get("unit")
                     if (
                         not _valid_reported_decimal(amount)
-                        or type(cost.get("service")) is not str
-                        or not cost["service"]
-                        or type(cost.get("unit")) is not str
-                        or not cost["unit"]
+                        or type(service) is not str
+                        or not service
+                        or type(unit) is not str
+                        or not unit
                     ):
                         raise ValueError("invalid_cost")
-                    key = cost["service"], cost["unit"]
-                    previous = groups.get(key, Decimal(0))
+                    group_key = (service, unit)
+                    previous = groups.get(group_key, Decimal(0))
                     # Service reports can carry more fractional places than the
                     # default Decimal context; totals must not silently round.
-                    groups[key] = _decimal_add(previous, amount)
+                    groups[group_key] = _decimal_add(previous, amount)
                 except ValueError, TypeError, KeyError, InvalidOperation:
                     kind = "unknown"
-            result["tool_cost_states"][
-                kind if kind in result["tool_cost_states"] else "unknown"
+            tool_cost_states[
+                kind if kind in tool_cost_states else "unknown"
             ] += 1
     result.update(
         exact_usd=format(exact, "f"),
@@ -253,22 +296,25 @@ def summary(rows, *, cancelled=None):
 class AccountingSnapshots:
     def __init__(
         self,
-        store,
-        metering,
-        clock,
-        process_id,
-        price_factory,
+        store: Any,
+        metering: Any,
+        clock: Clock,
+        process_id: str,
+        price_factory: Callable[[], PriceBook],
         *,
-        ttl=900,
-        max_count=8,
-        max_bytes=64 * 1024 * 1024,
-    ):
+        ttl: float = 900,
+        max_count: int = 8,
+        max_bytes: int = 64 * 1024 * 1024,
+    ) -> None:
         self.store, self.metering, self.clock = store, metering, clock
         self.process_id, self.price_factory = process_id, price_factory
         self.ttl, self.max_count, self.max_bytes = ttl, max_count, max_bytes
-        self.lock, self.snapshots = threading.RLock(), {}
+        self.lock = threading.RLock()
+        self.snapshots: dict[str, tuple[float, bytes]] = {}
 
-    def create(self, filters, *, recording_failed=()):
+    def create(
+        self, filters: Any, *, recording_failed: Container[str] = ()
+    ) -> dict[str, Any]:
         with self.lock:
             now = self.clock.wall_utc()
             normalized = normalize_filters(filters, now)
@@ -290,12 +336,19 @@ class AccountingSnapshots:
             )
             return self.page(result["snapshot_id"])
 
-    def _build(self, normalized, now, *, recording_failed=(), cancelled=None):
+    def _build(
+        self,
+        normalized: Mapping[str, Any],
+        now: datetime,
+        *,
+        recording_failed: Container[str] = (),
+        cancelled: CancelCheck = None,
+    ) -> dict[str, Any]:
         """The one member/price projection for retained and request-local reads."""
         _check_cancel(cancelled)
         prices = self.price_factory()
-        rows = []
-        unresolved_membership = []
+        rows: list[dict[str, Any]] = []
+        unresolved_membership: list[str] = []
         captured_bytes = 0
         # No read transaction survives this block. A single consistent read
         # fixes membership, metering, telemetry, and prune facts together.
@@ -416,7 +469,7 @@ class AccountingSnapshots:
                         prune_reason=pruned[0] if pruned else None,
                     )
                     rows.append(row)
-        identities = set()
+        identities: set[tuple[str, str]] = set()
         for row in rows:
             _check_cancel(cancelled)
             for raw in row["raw_attempts"]:
@@ -431,7 +484,7 @@ class AccountingSnapshots:
         for row in rows:
             _check_cancel(cancelled)
             row["attempts"] = []
-            seen = set()
+            seen: set[str] = set()
             for raw in row.pop("raw_attempts"):
                 _check_cancel(cancelled)
                 try:
@@ -462,7 +515,13 @@ class AccountingSnapshots:
             raise AccountingError("snapshot_quota")
         return result
 
-    def period(self, filters, *, recording_failed=(), cancelled=None):
+    def period(
+        self,
+        filters: Any,
+        *,
+        recording_failed: Container[str] = (),
+        cancelled: CancelCheck = None,
+    ) -> dict[str, Any]:
         if not isinstance(filters, dict) or set(filters) - {"range", "timezone"}:
             raise AccountingError("invalid_input")
         if filters.get("range") not in ("today", "7d", "30d"):
@@ -475,7 +534,8 @@ class AccountingSnapshots:
                 normalized, now, recording_failed=recording_failed, cancelled=cancelled
             )
             rows = value.pop("runs")
-            reasons, model_reasons = {}, {}
+            reasons: dict[str, int] = {}
+            model_reasons: dict[str, int] = {}
             model_incomplete = 0
             for row in rows:
                 _check_cancel(cancelled)
@@ -513,20 +573,21 @@ class AccountingSnapshots:
             )
             return value
 
-    def _expire(self):
+    def _expire(self) -> None:
         now = self.clock.monotonic()
         for key in list(self.snapshots):
             if self.snapshots[key][0] <= now:
                 del self.snapshots[key]
 
-    def get(self, identity):
+    def get(self, identity: str) -> dict[str, Any]:
         with self.lock:
             self._expire()
             if identity not in self.snapshots:
                 raise AccountingError("snapshot_expired")
-            return json.loads(self.snapshots[identity][1])
+            loaded: dict[str, Any] = json.loads(self.snapshots[identity][1])
+            return loaded
 
-    def page(self, identity, offset=0):
+    def page(self, identity: str, offset: int = 0) -> dict[str, Any]:
         if type(offset) is not int or offset < 0:
             raise AccountingError("invalid_cursor")
         value = self.get(identity)
@@ -538,7 +599,7 @@ class AccountingSnapshots:
         value["next_offset"] = offset + 50 if offset + 50 < len(rows) else None
         return value
 
-    def detail(self, identity, run_id):
+    def detail(self, identity: str, run_id: str) -> dict[str, Any]:
         value = self.get(identity)
         row = next((r for r in value.pop("runs") if r["run_id"] == run_id), None)
         if row is None:

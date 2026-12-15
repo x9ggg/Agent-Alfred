@@ -59,9 +59,12 @@ def parse_recording_state(
     if not isinstance(value, str):
         qualifier = "unrecorded terminal " if unrecorded_terminal else ""
         raise ValueError(f"invalid {qualifier}recording state: {value!r}")
-    if value == "pending" or value == "failed":
-        return value
-    if value == "recorded" and not unrecorded_terminal:
-        return value
+    match value:
+        case "pending":
+            return "pending"
+        case "failed":
+            return "failed"
+        case "recorded" if not unrecorded_terminal:
+            return "recorded"
     qualifier = "unrecorded terminal " if unrecorded_terminal else ""
     raise ValueError(f"invalid {qualifier}recording state: {value!r}")

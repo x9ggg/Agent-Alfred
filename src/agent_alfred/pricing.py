@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Buffer, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, localcontext
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, SupportsIndex, SupportsInt
 
 PriceSource = Literal[
     "user_override",
@@ -35,24 +36,23 @@ def valid_reported_decimal(amount: Decimal) -> bool:
     if not amount.is_finite() or amount < 0:
         return False
     _, digits, exponent = amount.as_tuple()
+    if not isinstance(exponent, int):
+        return False
     integer_digits = 1 if amount.is_zero() else max(len(digits) + exponent, 1)
     return integer_digits + max(-exponent, 0) <= MAX_REPORTED_DIGITS
 
 
 def decimal_add(left: Decimal, right: Decimal) -> Decimal:
     """Add two Decimals without 28-digit default-context rounding loss."""
+    left_raw_exp = left.as_tuple().exponent
+    right_raw_exp = right.as_tuple().exponent
+    if not isinstance(left_raw_exp, int) or not isinstance(right_raw_exp, int):
+        with localcontext():
+            return left + right
     left_adj = 0 if left.is_zero() else left.adjusted()
     right_adj = 0 if right.is_zero() else right.adjusted()
-    left_exp = (
-        0
-        if left.is_zero() and left.as_tuple().exponent > 0
-        else left.as_tuple().exponent
-    )
-    right_exp = (
-        0
-        if right.is_zero() and right.as_tuple().exponent > 0
-        else right.as_tuple().exponent
-    )
+    left_exp = 0 if left.is_zero() and left_raw_exp > 0 else left_raw_exp
+    right_exp = 0 if right.is_zero() and right_raw_exp > 0 else right_raw_exp
     prec = max(left_adj, right_adj, 0) - min(left_exp, right_exp, 0) + 2
     if prec > MAX_REPORTED_DIGITS * 2 + 16:
         raise ValueError("decimal_precision_exceeded")
@@ -84,7 +84,8 @@ class UserPriceOverride:
     output: Decimal | None = None
 
     def explicit(self, dimension: str) -> Decimal | None:
-        return getattr(self, dimension)
+        value: Decimal | None = getattr(self, dimension)
+        return value
 
 
 class PriceChain:
@@ -165,7 +166,7 @@ class StaticPriceBook:
 
 
 def project_cost(
-    usage: dict | None,
+    usage: Mapping[str, Any] | None,
     prices: PriceBook | None = None,
     *,
     endpoint_id: str | None = None,
@@ -251,6 +252,8 @@ def _reported_amount(value: object) -> Decimal | None:
 
 def _token(value: object) -> int | None:
     if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (str, Buffer, SupportsInt, SupportsIndex)):
         return None
     try:
         count = int(value)

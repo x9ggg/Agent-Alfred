@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 from agent_alfred.messages import Block, Message, TextBlock
 
@@ -33,7 +33,7 @@ def parse_stop_reason(value: object) -> StopReason:
     """Validate and narrow one model stop reason at a typed boundary."""
     if type(value) is not str or value not in STOP_REASONS:
         raise ValueError(f"invalid stop_reason: {value!r}")
-    return cast(StopReason, value)
+    return value
 
 Retryable = Literal[True, False, "unknown"]
 AttemptOutcome = Literal["committed", "aborted"]
@@ -170,7 +170,7 @@ class ToolSpec:
     input_schema: Mapping[str, Any]
 
 
-def tool_schema_jsonable(value):
+def tool_schema_jsonable(value: Any) -> Any:
     """Copy immutable declaration schemas into provider JSON containers."""
     if isinstance(value, Mapping):
         return {key: tool_schema_jsonable(item) for key, item in value.items()}
@@ -211,7 +211,9 @@ class ModelRequest:
         default=None, compare=False, repr=False
     )
 
-    def notify_attempt_started(self, attempt_id, deadline=None):
+    def notify_attempt_started(
+        self, attempt_id: str, deadline: float | None = None
+    ) -> None:
         if self.on_attempt_started is not None:
             self.on_attempt_started(attempt_id)
         if self.on_attempt_preflight is not None:

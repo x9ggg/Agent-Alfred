@@ -12,6 +12,7 @@ from dataclasses import fields as dc_fields
 from decimal import Decimal
 from functools import partial
 from itertools import starmap
+from types import TracebackType
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from agent_alfred.messages import (
@@ -33,6 +34,7 @@ from agent_alfred.model import (
 )
 from agent_alfred.outcomes import RunOutcome
 from agent_alfred.resource_rollback import CloseCompletion
+from agent_alfred.revisions import EventSeq
 
 TracePolicy = Literal["transient", "persist"]
 PostCommitFailureScope = Literal["run_local", "process_fatal"]
@@ -98,7 +100,12 @@ class _CapturePublicationExit:
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
         del exc_type, traceback
         if exc is None:
             return False
@@ -124,7 +131,12 @@ class _PublicationOutcomeGuard:
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> Literal[False]:
         del exc_type, traceback
         expected = self._state.expected
         if exc is None or exc is expected:
@@ -428,7 +440,7 @@ class NodeSkipped:
     name: str = "node.skipped"
     trace_policy: TracePolicy = "persist"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.reason not in ('all_inbound_not_taken', 'disabled_by_config'):
             raise ValueError('invalid skip reason')
 
@@ -479,7 +491,7 @@ class UnsequencedEvent:
 
 @dataclass(frozen=True)
 class SequencedEvent:
-    seq: int
+    seq: EventSeq
     process_instance_id: str
     event_id: str
     envelope: EventEnvelope
@@ -641,6 +653,10 @@ class InterruptedCommitSink(Protocol):
     ) -> PostCommit | None: ...
 
 
+class _SettledEventSink(EventSink, InterruptedCommitSink, Protocol):
+    """Static intersection of EventSink and InterruptedCommitSink."""
+
+
 @dataclass(slots=True, kw_only=True)
 class _OneShotTask:
     """One C-claimed invocation and its durable caller-side progress."""
@@ -680,7 +696,7 @@ def _invoke_task(task: _OneShotTask) -> None:
 class _InterruptedSettlementTask:
     """A settlement remains discoverable until its PostCommit is captured."""
 
-    sink: InterruptedCommitSink
+    sink: _SettledEventSink
     failure: BaseException
     attempts: int = 0
     post_commit: PostCommit | None = None
@@ -830,7 +846,7 @@ class _PublicationTailState:
     ) -> None:
         """Resume all tail work from durable publication-owned sources."""
         if self.settlement_phase is None:
-            tasks = [
+            tasks: list[Any] = [
                 _InterruptedSettlementTask(sink, failure)
                 for sink, failure in commit_settlements
                 if isinstance(sink, InterruptedCommitSink)
@@ -1576,7 +1592,7 @@ class FanOutSink:
                             "the fan-out publication sequence is unavailable"
                         ) from self._publication_fatal
                     try:
-                        seq = self._seq
+                        seq = EventSeq(self._seq)
                         self._seq += 1
                         sequenced = SequencedEvent(
                             seq=seq,
@@ -1636,6 +1652,10 @@ class FanOutSink:
         with _PublicationOutcomeGuard(outcome_state):
             if outcome_error is not None:
                 raise outcome_error
+            if sequenced is None:
+                raise ProcessFatalSinkError(
+                    "the fan-out publication sequence is unavailable"
+                )
             return sequenced
 
     def _note_sink_call_failed_locked(
@@ -1819,13 +1839,13 @@ class FanOutSink:
                     reasons.append(f"{sink.name} returned {type(result).__name__}")
                     continue
                 if result.outcome != "flushed" or result.dropped_events != 0:
-                    reason = (
+                    failure_reason = (
                         f"{sink.name} flush {result.outcome} "
                         f"dropped={result.dropped_events}"
                     )
                     if result.detail:
-                        reason += f" ({result.detail})"
-                    reasons.append(reason)
+                        failure_reason += f" ({result.detail})"
+                    reasons.append(failure_reason)
             incomplete = bool(reasons)
             reason: str | None = None
             if incomplete:
@@ -1925,8 +1945,10 @@ class FanOutSink:
                                 if deadline is None
                                 else max(0.0, deadline - time.monotonic())
                             )
-                            action = sink.close_with_timeout
-                            arguments = (remaining,)
+                            action: Callable[..., bool | None] = (
+                                sink.close_with_timeout
+                            )
+                            arguments: tuple[object, ...] = (remaining,)
                         else:
                             action = sink.close
                             arguments = ()

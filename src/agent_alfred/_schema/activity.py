@@ -1,10 +1,15 @@
 """Shared activity clock allocation for historical backfill and runtime writes."""
+
+from __future__ import annotations
+
 import sqlite3
+
+from agent_alfred.revisions import ActivityRevision
 
 from .contracts import RunPhaseError
 
 
-def allocate_activity_revision(conn: sqlite3.Connection) -> int:
+def allocate_activity_revision(conn: sqlite3.Connection) -> ActivityRevision:
     """Take the next activity_revision from the single-row clock.
 
     Must run inside the caller's transaction: Session creation and Run
@@ -18,4 +23,4 @@ def allocate_activity_revision(conn: sqlite3.Connection) -> int:
     ).fetchone()
     if row is None:
         raise RunPhaseError("activity clock is missing")
-    return int(row[0])
+    return ActivityRevision(int(row[0]))
