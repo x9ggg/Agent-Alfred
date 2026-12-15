@@ -6,8 +6,10 @@ import ast
 import hashlib
 import inspect
 import json
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 from dataclasses import MISSING, fields
 from pathlib import Path
@@ -76,6 +78,36 @@ REVISION_AXES = frozenset(
 )
 
 ALLOWED_STATIC_URLS = frozenset({"http://www.w3.org/2000/svg"})
+
+MAX_ROOT_INSTRUCTION_BYTES = 1024
+
+ROOT_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+
+ALLOWED_MARKDOWN_PATHS = frozenset(
+    {
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        "docs/examples/skills/checklist/SKILL.md",
+    }
+)
+
+FORBIDDEN_AGENT_RULE_DIRS = frozenset({".cursor", ".claude"})
+
+DOC_SCAN_SKIP_DIRS = SKIP_DIRS | frozenset(
+    {
+        "node_modules",
+        "output",
+        "dist",
+        ".scratch",
+        "tmp",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        "build",
+    }
+)
 
 ALLOWED_PRIVATE_CROSS_IMPORTS = frozenset(
     {
@@ -510,14 +542,144 @@ def check_static_assets(root: Path, errors: list[str]) -> None:
                 )
 
 
+def _is_ignored_doc_scan_dir(name: str) -> bool:
+    return name in DOC_SCAN_SKIP_DIRS or name.endswith(".egg-info")
+
+
+def check_root_instructions(root: Path, errors: list[str]) -> None:
+    try:
+        root_entries = set(os.listdir(root)) if root.is_dir() else set()
+    except OSError:
+        root_entries = set()
+    raw_by_name: dict[str, bytes] = {}
+    for name in ROOT_INSTRUCTION_FILES:
+        path = root / name
+        if name not in root_entries or not path.is_file():
+            errors.append(f"{name}: missing required root instruction file")
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            errors.append(f"{name}: cannot read file: {exc}")
+            continue
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"{name}: not valid UTF-8: {exc}")
+        if len(raw) > MAX_ROOT_INSTRUCTION_BYTES:
+            errors.append(
+                f"{name}: root instruction size {len(raw)} bytes exceeds "
+                f"{MAX_ROOT_INSTRUCTION_BYTES}-byte budget "
+                "(MAX_ROOT_INSTRUCTION_BYTES)"
+            )
+        raw_by_name[name] = raw
+
+    if len(raw_by_name) == len(ROOT_INSTRUCTION_FILES):
+        agents_raw = raw_by_name["AGENTS.md"]
+        claude_raw = raw_by_name["CLAUDE.md"]
+        if agents_raw != claude_raw:
+            errors.append(
+                "AGENTS.md and CLAUDE.md must be byte-for-byte identical "
+                f"(got {len(agents_raw)} vs {len(claude_raw)} bytes; "
+                "root instruction content drift)"
+            )
+
+
+def _is_git_tracked(root: Path, rel_posix: str) -> bool:
+    if not (root / ".git").exists():
+        return False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--", rel_posix],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return True
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "").lower()
+        return "not a git repository" not in stderr
+    return bool(proc.stdout.strip())
+
+
+def _is_allowed_local_claude_dir(root: Path, candidate: Path) -> bool:
+    if (
+        candidate != root / ".claude"
+        or candidate.is_symlink()
+        or not candidate.is_dir()
+    ):
+        return False
+    try:
+        entries = os.listdir(candidate)
+    except OSError:
+        return False
+    if entries != ["settings.local.json"]:
+        return False
+    settings_local = candidate / "settings.local.json"
+    if settings_local.is_symlink() or not settings_local.is_file():
+        return False
+    return not _is_git_tracked(root, ".claude")
+
+
+def check_markdown_allowlist(root: Path, errors: list[str]) -> None:
+    if not root.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, followlinks=False
+    ):
+        dirnames[:] = sorted(
+            d for d in dirnames if not _is_ignored_doc_scan_dir(d)
+        )
+        cur_dir = Path(dirpath)
+        allowed_local_dirs: set[str] = set()
+        for dirname in dirnames:
+            if dirname in FORBIDDEN_AGENT_RULE_DIRS:
+                candidate_dir = cur_dir / dirname
+                if _is_allowed_local_claude_dir(root, candidate_dir):
+                    allowed_local_dirs.add(dirname)
+                    continue
+                rel_dir = candidate_dir.relative_to(root).as_posix()
+                errors.append(
+                    f"{rel_dir}: forbidden agent-rules directory {dirname!r}"
+                )
+        if allowed_local_dirs:
+            dirnames[:] = [d for d in dirnames if d not in allowed_local_dirs]
+        for filename in sorted(filenames):
+            file_path = cur_dir / filename
+            rel_file = file_path.relative_to(root).as_posix()
+            if filename in FORBIDDEN_AGENT_RULE_DIRS:
+                errors.append(
+                    f"{rel_file}: forbidden agent-rules entry {filename!r}"
+                )
+            if Path(filename).suffix.lower() in {".md", ".mdc"}:
+                if rel_file not in ALLOWED_MARKDOWN_PATHS:
+                    errors.append(
+                        f"{rel_file}: unapproved markdown/prose file "
+                        "(not in ALLOWED_MARKDOWN_PATHS)"
+                    )
+
+
+def _iter_active_markdown_files(root: Path) -> list[Path]:
+    out: list[Path] = []
+    if not root.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(
+        root, topdown=True, followlinks=False
+    ):
+        dirnames[:] = sorted(
+            d for d in dirnames if not _is_ignored_doc_scan_dir(d)
+        )
+        cur_dir = Path(dirpath)
+        for filename in sorted(filenames):
+            path = cur_dir / filename
+            if Path(filename).suffix.lower() == ".md" and path.is_file():
+                out.append(path)
+    return sorted(out)
+
+
 def check_active_markdown_links(root: Path, errors: list[str]) -> None:
-    ignored_roots = SKIP_DIRS | {".scratch", "tmp", "node_modules", "output"}
-    candidates = [
-        p
-        for p in sorted(root.rglob("*.md"))
-        if p.is_file()
-        and not any(part in ignored_roots for part in p.relative_to(root).parts)
-    ]
+    candidates = _iter_active_markdown_files(root)
 
     for path in candidates:
         rel = path.relative_to(root).as_posix()
@@ -552,6 +714,8 @@ def validate_repo(
     include_domain_contracts: bool = True,
 ) -> list[str]:
     errors: list[str] = []
+    check_root_instructions(root, errors)
+    check_markdown_allowlist(root, errors)
     check_source_trees(root, errors)
     check_static_assets(root, errors)
     check_active_markdown_links(root, errors)
